@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent Hub · Multi-agent workbench",
+    "description": "Use the right sidebar to compare local agents’ quotas, connections and task progress. DSH can recommend an assignee from skills, known quota, load and success history, or you can choose one yourself. Supports headless dispatch through Codex, Claude Code, WorkBuddy Code CLI and Qoder CLI, manual quota calibration, and an official-app shortcut plus local check-in mark for WorkBuddy. It never auto-claims rewards or invents balances, and external agents run outside the DSH sandbox."
+  }
+}
