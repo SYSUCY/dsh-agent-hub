@@ -1,9 +1,9 @@
 {
   "name": "@local/agent-hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Right-sidebar multi-agent quota, routing and benefits workbench for DSH.",
+  "description": "Right-sidebar DSH plugin that auto-discovers local AI agents, lets users pick the ones they use, routes tasks, tracks quotas and opens official daily-perk entries.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -17,6 +17,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "README.md",
+    "LICENSE",
     "icon.svg"
   ],
   "dsh": {
@@ -35,5 +36,21 @@
   },
   "engines": {
     "dsh": "^0.3.0-rc.3"
-  }
+  },
+  "license": "MIT",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "ai-agents",
+    "agent-orchestration",
+    "workbuddy",
+    "trae",
+    "qoder",
+    "zcode",
+    "codex",
+    "claude-code",
+    "quota",
+    "daily-checkin"
+  ]
 }

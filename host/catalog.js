@@ -1,8 +1,8 @@
 /**
  * Product facts our local connectors know about the supported agents.
- * These are routing hints and UI copy, not predictions of account quotas.
- * No quota number is shipped here: quotas are read from the provider or
- * calibrated explicitly by the owner of the account.
+ * These are routing hints, UI copy and official benefit entry points, not
+ * predictions of account quotas. No quota number is shipped here: quotas are
+ * read from the provider or calibrated explicitly by the owner of the account.
  */
 
 export const TASK_TYPES = ['coding', 'office', 'research', 'writing', 'general']
@@ -23,6 +23,18 @@ export const PRIORITY_LABELS = {
   quota: { zh: '省额度优先', en: 'Save quota first' },
 }
 
+/** Capability presets offered when a user registers a custom CLI agent. */
+export const CUSTOM_PROFILES = {
+  general: { coding: 0.55, office: 0.7, research: 0.65, writing: 0.65, general: 0.75 },
+  coding: { coding: 0.95, office: 0.25, research: 0.55, writing: 0.4, general: 0.7 },
+  office: { coding: 0.25, office: 0.92, research: 0.65, writing: 0.78, general: 0.72 },
+  research: { coding: 0.35, office: 0.55, research: 0.92, writing: 0.68, general: 0.7 },
+  writing: { coding: 0.25, office: 0.6, research: 0.58, writing: 0.95, general: 0.7 },
+}
+
+/** Fallback capability for desktop apps discovered from outside the catalog. */
+export const DISCOVERED_TYPE_SCORES = { coding: 0.5, office: 0.62, research: 0.6, writing: 0.58, general: 0.62 }
+
 export const AGENT_CATALOG = [
   {
     id: 'workbuddy',
@@ -33,6 +45,8 @@ export const AGENT_CATALOG = [
     accent: '#2f7df6',
     typeScores: { office: 1.0, research: 0.88, writing: 0.86, general: 0.72, coding: 0.22 },
     cliCommands: ['codebuddy', 'cbc', 'workbuddy'],
+    appExeNames: ['WorkBuddy.exe'],
+    appNames: /workbuddy/i,
     appHint: 'WorkBuddy 桌面端',
     cliHint: '安装并登录 WorkBuddy Code CLI（codebuddy）后可直接派发',
     cliHintEn: 'Install and sign in to WorkBuddy Code CLI (codebuddy) to dispatch directly',
@@ -41,7 +55,21 @@ export const AGENT_CATALOG = [
     benefit: {
       id: 'workbuddy-daily-checkin',
       title: '每日签到积分',
+      titleEn: 'Daily check-in credits',
+      schedule: 'daily',
+      reward: '每日签到领积分（Free 25 / Pro 50 / Pro+ 100 / Ultra 200，另有累计签到奖励；积分当月有效）',
+      rewardEn: 'Daily check-in credits (Free 25 / Pro 50 / Pro+ 100 / Ultra 200 plus streak bonuses; credits expire monthly)',
       docUrl: 'https://www.workbuddy.ai/docs/zh/workbuddy/check-in-credits',
+      steps: [
+        '点「打开应用领取」启动 WorkBuddy 桌面端。',
+        '在客户端左下角头像菜单点「签到领积分」（Buddy 加油站）。',
+        '按官方提示领取今日积分，再回到这里点「我已领取」做本地记录。',
+      ],
+      stepsEn: [
+        'Press “Open app to claim” to launch WorkBuddy desktop.',
+        'Open the avatar menu at the bottom-left and choose “Check in for credits” (Buddy fuel station).',
+        'Follow the official prompt, then press “I claimed it” here to keep a local record.',
+      ],
     },
   },
   {
@@ -53,11 +81,32 @@ export const AGENT_CATALOG = [
     accent: '#ef4b4b',
     typeScores: { coding: 1.0, general: 0.55, writing: 0.38, research: 0.38, office: 0.28 },
     cliCommands: ['trae', 'trae-cli'],
+    appExeNames: ['Trae CN.exe', 'Trae.exe'],
+    appNames: /trae/i,
     appHint: 'Trae CN 桌面端',
     cliHint: '如已安装 Trae CLI，请在设置中填写可执行文件与启动参数（提示词经 stdin 传入）',
     cliHintEn: 'If a Trae CLI is installed, set its executable and launch arguments in Settings (the prompt is passed through stdin)',
-    defaultUnit: '次',
+    defaultUnit: '积分',
     quotaPeriod: 'monthly',
+    benefit: {
+      id: 'trae-daily-checkin',
+      title: '每日签到领积分',
+      titleEn: 'Daily check-in points',
+      schedule: 'daily',
+      reward: 'PC 客户端每日签到领积分（免费用户约 50–100 积分、付费用户约 200 积分，以客户端当日显示为准；积分有效期约 31 天）',
+      rewardEn: 'Daily check-in points in the desktop client (about 50–100 for free users, about 200 for paid users, subject to the client; valid around 31 days)',
+      docUrl: 'https://www.trae.cn/',
+      steps: [
+        '点「打开应用领取」启动 Trae CN 桌面端。',
+        '点击右上角头像，在菜单中选择「签到」。',
+        '按页面提示领取今日积分，再回到这里点「我已领取」做本地记录。',
+      ],
+      stepsEn: [
+        'Press “Open app to claim” to launch Trae CN desktop.',
+        'Click the avatar at the top-right and choose “Check in” from the menu.',
+        'Follow the prompt, then press “I claimed it” here to keep a local record.',
+      ],
+    },
   },
   {
     id: 'codex',
@@ -68,6 +117,8 @@ export const AGENT_CATALOG = [
     accent: '#0fa37f',
     typeScores: { coding: 1.0, research: 0.56, general: 0.6, writing: 0.45, office: 0.33 },
     cliCommands: ['codex'],
+    appExeNames: ['codex.exe', 'Codex.exe'],
+    appNames: /openai\.codex|^codex$/i,
     appHint: 'Codex 桌面端',
     cliHint: 'Codex CLI 已内置：使用 codex exec；登录后可读取官方额度窗口',
     cliHintEn: 'Codex CLI found: runs codex exec; sign in to read official quota windows',
@@ -84,6 +135,8 @@ export const AGENT_CATALOG = [
     accent: '#c66b4f',
     typeScores: { coding: 0.96, writing: 0.9, research: 0.8, general: 0.8, office: 0.36 },
     cliCommands: ['claude'],
+    appExeNames: ['claude.exe'],
+    appNames: /claude/i,
     appHint: 'Claude Code CLI',
     cliHint: '已检测到 Claude Code CLI，可使用 claude -p 无头执行',
     cliHintEn: 'Claude Code CLI found: runs claude -p headless',
@@ -99,10 +152,135 @@ export const AGENT_CATALOG = [
     accent: '#7b61ff',
     typeScores: { coding: 0.98, general: 0.56, research: 0.42, writing: 0.32, office: 0.22 },
     cliCommands: ['qodercli', 'qodercn', 'qoder'],
+    appExeNames: ['Qoder.exe', 'Qoder Launcher.exe'],
+    appNames: /^qoder(\s|$)/i,
     appHint: 'Qoder 桌面端',
     cliHint: '安装并登录 Qoder CLI（qodercli）后可直接派发',
     cliHintEn: 'Install and sign in to Qoder CLI (qodercli) to dispatch directly',
     defaultUnit: 'Credits',
+    quotaPeriod: 'monthly',
+    benefit: {
+      id: 'qoder-daily-credits',
+      title: '每日领取 100 Credits',
+      titleEn: 'Daily 100 Credits',
+      schedule: 'daily',
+      reward: '每日 10:00 起可领 100 通用 Credits（窗口至次日 10:00；仅符合条件的试用/付费/会员卡账号，以官方为准；30 天内有效）',
+      rewardEn: '100 general Credits daily from 10:00 (window ends 10:00 next day; eligible trial/paid/member accounts only; valid 30 days)',
+      docUrl: 'https://docs.qoder.cn/events/100credits',
+      steps: [
+        '点「打开应用领取」启动 Qoder 桌面端。',
+        '在左下角用量面板点击礼物图标。',
+        '点击领取 100 Credits，再回到这里点「我已领取」做本地记录。',
+      ],
+      stepsEn: [
+        'Press “Open app to claim” to launch Qoder desktop.',
+        'Open the usage panel at the bottom-left and click the gift icon.',
+        'Claim 100 Credits, then press “I claimed it” here to keep a local record.',
+      ],
+    },
+  },
+  {
+    id: 'zcode',
+    name: 'ZCode',
+    vendor: '智谱',
+    vendorEn: 'Zhipu',
+    glyph: 'Z',
+    accent: '#2563eb',
+    typeScores: { coding: 1.0, general: 0.62, research: 0.5, writing: 0.4, office: 0.25 },
+    cliCommands: [],
+    appExeNames: ['ZCode.exe', 'Zcode.exe'],
+    appNames: /zcode/i,
+    appHint: 'ZCode 桌面端',
+    cliHint: '已检测到 ZCode 桌面端；本版暂未内置无头 CLI 适配器，可直接打开应用并在设置里手动校准额度',
+    cliHintEn: 'ZCode desktop detected; no headless CLI adapter yet. Open the app and calibrate quota manually in Settings.',
+    defaultUnit: 'Tokens',
+    quotaPeriod: 'daily',
+    benefit: {
+      id: 'zcode-daily-tokens',
+      title: '每日免费 Tokens',
+      titleEn: 'Daily free tokens',
+      schedule: 'daily',
+      reward: '每日 19:00 后可领 3 亿 GLM-5.3-Flash Tokens（23:00–次日 09:00 可用，过期清零；以客户端活动为准）',
+      rewardEn: 'Up to 300M GLM-5.3-Flash tokens claimable after 19:00 (usable 23:00–09:00 next day; subject to the in-app event)',
+      docUrl: 'https://zcode.z.ai/cn',
+      steps: [
+        '点「打开应用领取」启动 ZCode 客户端（建议更新到最新版并登录）。',
+        '每天 19:00 后点击客户端左下角活动卡片领取今日 Tokens。',
+        '23:00–次日 09:00 切换到 Global Building / GLM-5.3-Flash 使用，再回到这里点「我已领取」。',
+      ],
+      stepsEn: [
+        'Press “Open app to claim” to launch ZCode (update to the latest version and sign in).',
+        'After 19:00 local time, click the event card at the bottom-left to claim today’s tokens.',
+        'Use Global Building / GLM-5.3-Flash between 23:00 and 09:00, then press “I claimed it” here.',
+      ],
+    },
+  },
+  {
+    id: 'cursor',
+    name: 'Cursor',
+    vendor: 'Anysphere',
+    vendorEn: 'Anysphere',
+    glyph: 'Cu',
+    accent: '#111827',
+    typeScores: { coding: 1.0, general: 0.62, research: 0.5, writing: 0.4, office: 0.25 },
+    cliCommands: [],
+    appExeNames: ['Cursor.exe'],
+    appNames: /^cursor/i,
+    appHint: 'Cursor 桌面端',
+    cliHint: '已检测到 Cursor 桌面端；本版暂未内置无头 CLI 适配器，可直接打开应用',
+    cliHintEn: 'Cursor desktop detected; no headless CLI adapter yet. The hub can still open the app.',
+    defaultUnit: '次',
+    quotaPeriod: 'monthly',
+  },
+  {
+    id: 'qclaw',
+    name: 'QClaw',
+    vendor: '腾讯',
+    vendorEn: 'Tencent',
+    glyph: 'Qc',
+    accent: '#f97316',
+    typeScores: { general: 0.82, office: 0.8, research: 0.68, writing: 0.62, coding: 0.6 },
+    cliCommands: [],
+    appExeNames: ['QClaw.exe'],
+    appNames: /qclaw/i,
+    appHint: 'QClaw 桌面端',
+    cliHint: '已检测到 QClaw 桌面端；本版暂未内置无头 CLI 适配器，可直接打开应用',
+    cliHintEn: 'QClaw desktop detected; no headless CLI adapter yet. The hub can still open the app.',
+    defaultUnit: '积分',
+    quotaPeriod: 'monthly',
+  },
+  {
+    id: 'qworks',
+    name: 'Qworks',
+    vendor: '',
+    vendorEn: '',
+    glyph: 'Qw',
+    accent: '#8b5cf6',
+    typeScores: { general: 0.72, office: 0.72, writing: 0.65, research: 0.6, coding: 0.6 },
+    cliCommands: [],
+    appExeNames: ['qworks.exe', 'Qworks.exe'],
+    appNames: /qworks/i,
+    appHint: 'Qworks 桌面端',
+    cliHint: '已检测到 Qworks 桌面端；本版暂未内置无头 CLI 适配器，可直接打开应用',
+    cliHintEn: 'Qworks desktop detected; no headless CLI adapter yet. The hub can still open the app.',
+    defaultUnit: '积分',
+    quotaPeriod: 'monthly',
+  },
+  {
+    id: 'doubao',
+    name: '豆包',
+    vendor: '字节跳动',
+    vendorEn: 'ByteDance',
+    glyph: '豆',
+    accent: '#3b82f6',
+    typeScores: { writing: 0.78, office: 0.72, general: 0.72, research: 0.65, coding: 0.35 },
+    cliCommands: [],
+    appExeNames: ['Doubao.exe'],
+    appNames: /豆包|doubao/i,
+    appHint: '豆包桌面端',
+    cliHint: '已检测到豆包桌面端；暂无公开无头 CLI，可打开应用，不支持自动派发',
+    cliHintEn: 'Doubao desktop detected; there is no public headless CLI, so it can only be opened, not auto-dispatched.',
+    defaultUnit: '次',
     quotaPeriod: 'monthly',
   },
 ]

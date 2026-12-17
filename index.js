@@ -48,7 +48,7 @@ function registerTools(ctx, service) {
   const definitions = [
     makeTool({
       name: 'agent_hub_status',
-      description: '查看本机多个 Agent 的连接状态、额度（手动校准或官方只读）、最近任务执行情况与每日福利。只读，不会启动或取消任务。',
+      description: '查看本机 Agent 的发现与勾选情况、已启用 Agent 的连接状态、额度（手动校准或官方只读）、最近任务执行情况与每日免费福利。只读，不会启动或取消任务。未勾选的已安装 Agent 会列在 unselectedAgents 中。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -60,6 +60,26 @@ function registerTools(ctx, service) {
       run: async (args, exec) => {
         const snapshot = await service.getSnapshot(sessionIdOf(exec))
         return service.compactStatus(snapshot, args.includeTasks !== false, args.includeLogs === true)
+      },
+    }),
+    makeTool({
+      name: 'agent_hub_select_agents',
+      description: '仅当用户明确要求启用或停用某些 Agent（例如“只保留 Claude Code 和 Codex”“把豆包去掉”）时调用：保存用户常用 Agent 的勾选集合。之后总览、推荐、派发与福利只面向前这些已勾选的 Agent。selectedIds 传完整列表，可用 agent_hub_status 获取所有候选 id。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['selectedIds'],
+        properties: {
+          selectedIds: { type: 'array', items: { type: 'string' }, description: '用户要保留/启用的 Agent id 完整列表。' },
+        },
+      },
+      run: async (args, exec) => {
+        const result = await service.saveSelection(sessionIdOf(exec), { selectedIds: args.selectedIds })
+        return {
+          selection: result.snapshot.selection,
+          selectedAgents: result.snapshot.agents.map(agent => ({ id: agent.id, name: agent.name, status: agent.status })),
+          unselectedAgents: result.snapshot.allAgents.filter(agent => !agent.selected && agent.installed).map(agent => ({ id: agent.id, name: agent.name })),
+        }
       },
     }),
     makeTool({
@@ -166,30 +186,31 @@ function registerTools(ctx, service) {
     }),
     makeTool({
       name: 'agent_hub_benefits',
-      description: '查看每日福利与今日是否已标记领取。action="open" 时打开对应桌面应用，例如 WorkBuddy 的官方签到入口所在客户端；不会调用非公开签到接口、不会替用户点击或自动代签。若用户说已领取，请让用户在右侧栏福利页点「我已领取」。',
+      description: '查看已启用 Agent 的每日免费福利（如 WorkBuddy / Trae 每日签到积分、Qoder 每日 100 Credits、ZCode 每日免费 Tokens），以及今天是否已打开/已标记领取。action="open" 时打开官方桌面端领取入口（省略 agentId 则一次打开今天所有未领取且已安装的福利入口），不会自动点击、不会调用非公开签到接口；领取后请让用户在右侧栏福利页点「我已领取」做本地标记。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          action: { type: 'string', enum: ['status', 'open'], description: '默认 status；open 会打开桌面应用。' },
-          agentId: { type: 'string', description: '默认 workbuddy。' },
+          action: { type: 'string', enum: ['status', 'open'], description: '默认 status；open 打开官方桌面端领取入口。' },
+          agentId: { type: 'string', description: '可选 Agent id；省略且 action=open 时打开所有今日未领取的已安装福利入口。' },
         },
       },
       run: async (args, exec) => {
-        const agentId = args.agentId || 'workbuddy'
         if (args.action === 'open') {
-          const result = await service.openAgentApp(sessionIdOf(exec), { agentId })
+          const result = await service.claimBenefit(sessionIdOf(exec), args.agentId ? { agentId: args.agentId } : { all: true })
           return {
             message: result.message,
+            opened: result.opened,
+            failed: result.failed,
             benefits: result.snapshot.benefits,
-            next: '请在 WorkBuddy 桌面端点开头像 → 签到领积分 → 今日签到；完成后回到右侧栏福利页点「我已领取」。',
+            next: '请在打开的官方桌面端里按页面步骤手动领取；完成后回到右侧栏福利页点「我已领取」。本插件不模拟点击、不调用非公开接口。',
           }
         }
         const snapshot = await service.getSnapshot(sessionIdOf(exec))
         return {
           benefits: snapshot.benefits,
           today: snapshot.today,
-          note: 'claimed 仅表示本插件里的本地勾选，不代表已读取官方签到状态；本插件不代签。',
+          note: 'claimed 仅表示本插件里的本地勾选，不代表已读取官方签到状态；本插件不代签。openedAt 表示本插件曾在今天打开过官方领取入口。',
         }
       },
     }),
@@ -261,6 +282,18 @@ function registerRoutes(ctx, service) {
           switch (action) {
             case 'refresh':
               result = { snapshot: await service.getSnapshot(sessionId, { force: true }) }
+              break
+            case 'saveSelection':
+              result = await service.saveSelection(sessionId, payload)
+              break
+            case 'addCustomAgent':
+              result = await service.addCustomAgent(sessionId, payload)
+              break
+            case 'removeCustomAgent':
+              result = await service.removeCustomAgent(sessionId, payload)
+              break
+            case 'claimBenefit':
+              result = await service.claimBenefit(sessionId, payload)
               break
             case 'route':
               result = await service.route(sessionId, { prompt: payload.prompt, taskType: payload.taskType, priority: payload.priority })

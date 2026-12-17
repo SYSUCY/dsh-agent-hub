@@ -2,16 +2,20 @@
  * Host-side Agent Hub service.
  *
  * Owns the small persistent ledger (manual quota calibrations, dispatched
- * tasks, opt-in benefit checkmarks) and the live child processes. The UI and
- * agent tools call exactly the same methods.
+ * tasks, opt-in benefit checkmarks), the user's selected-agent preferences,
+ * custom CLI agents, and the live child processes. The UI and agent tools call
+ * exactly the same methods.
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { spawn as spawnDetached } from 'node:child_process'
-import { AGENT_CATALOG, AGENT_BY_ID, MODES, PRIORITIES, TASK_TYPES, TYPE_LABELS } from './catalog.js'
-import { buildArgs, createParser, mergeUsage } from './adapters.js'
+import {
+  AGENT_CATALOG, AGENT_BY_ID, CUSTOM_PROFILES, DISCOVERED_TYPE_SCORES,
+  MODES, PRIORITIES, TASK_TYPES, TYPE_LABELS,
+} from './catalog.js'
+import { ADAPTERS, buildArgs, createParser, mergeUsage } from './adapters.js'
 import { routeTask, normalizePriority, normalizeTaskType, resolveTaskType, classifyTask } from './router.js'
 import { detectEnvironment } from './detect.js'
 import { probeCodexRateLimits } from './codex-probe.js'
@@ -27,12 +31,12 @@ export class UserError extends Error {
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled'])
 const MAX_TASKS = 80
 const MAX_PROMPT = 12000
+const MAX_CUSTOM_AGENTS = 20
 const DETECTION_TTL_MS = 45_000
 const QUOTA_PROBE_TTL_MS = 120_000
 const DEFAULT_TASK_TIMEOUT_MS = 15 * 60 * 1000
 
 const now = () => Date.now()
-const clone = value => structuredClone(value)
 const clip = (value, max) => {
   const text = String(value ?? '')
   return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text
@@ -40,6 +44,10 @@ const clip = (value, max) => {
 const clipTail = (value, max) => {
   const text = String(value ?? '')
   return text.length > max ? `…${text.slice(-Math.max(0, max - 1))}` : text
+}
+const existsFile = candidate => {
+  if (!candidate || typeof candidate !== 'string') return false
+  try { return fs.statSync(candidate).isFile() } catch { return false }
 }
 
 export function localDateKey(at = new Date()) {
@@ -51,27 +59,54 @@ export function localDateKey(at = new Date()) {
 
 function defaultState() {
   return {
-    version: 1,
+    version: 2,
     createdAt: now(),
     updatedAt: now(),
     config: {},
     manualQuotas: {},
     tasks: [],
     benefits: {},
+    selection: { configured: false, selectedIds: [], knownIds: [] },
+    customAgents: [],
   }
 }
 
 function normalizeState(raw) {
   const base = defaultState()
   if (!raw || typeof raw !== 'object') return base
+  const selectionRaw = raw.selection && typeof raw.selection === 'object' ? raw.selection : {}
+  const selectedIds = Array.isArray(selectionRaw.selectedIds)
+    ? [...new Set(selectionRaw.selectedIds.filter(id => typeof id === 'string' && id))]
+    : []
+  const knownIds = Array.isArray(selectionRaw.knownIds)
+    ? [...new Set(selectionRaw.knownIds.filter(id => typeof id === 'string' && id))]
+    : []
+  const customAgents = Array.isArray(raw.customAgents)
+    ? raw.customAgents.filter(item => item && typeof item === 'object' && typeof item.id === 'string' && item.id.startsWith('custom-'))
+      .map(item => ({
+        id: item.id,
+        name: clip(item.name ?? '自定义 Agent', 60),
+        executable: typeof item.executable === 'string' ? item.executable : '',
+        extraArgs: Array.isArray(item.extraArgs) ? item.extraArgs.filter(arg => typeof arg === 'string') : [],
+        profile: Object.prototype.hasOwnProperty.call(CUSTOM_PROFILES, item.profile) ? item.profile : 'general',
+        createdAt: Number(item.createdAt) || now(),
+      }))
+    : []
   return {
     ...base,
+    version: 2,
     createdAt: Number(raw.createdAt) || base.createdAt,
     updatedAt: Number(raw.updatedAt) || base.updatedAt,
     config: raw.config && typeof raw.config === 'object' ? raw.config : {},
     manualQuotas: raw.manualQuotas && typeof raw.manualQuotas === 'object' ? raw.manualQuotas : {},
     tasks: Array.isArray(raw.tasks) ? raw.tasks.filter(task => task && typeof task === 'object' && typeof task.id === 'string') : [],
     benefits: raw.benefits && typeof raw.benefits === 'object' ? raw.benefits : {},
+    selection: {
+      configured: selectionRaw.configured === true,
+      selectedIds,
+      knownIds,
+    },
+    customAgents,
   }
 }
 
@@ -90,12 +125,14 @@ function normalizeResetAt(value) {
   return date.toISOString()
 }
 
-function usageTotal(usage) {
-  if (!usage?.reported) return undefined
-  const input = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
-  const output = typeof usage.outputTokens === 'number' ? usage.outputTokens : 0
-  if (typeof usage.inputTokens !== 'number' && typeof usage.outputTokens !== 'number' && !usage.cost) return undefined
-  return input + output
+function normalizeArgs(input) {
+  let args = input
+  if (typeof args === 'string') args = args.split(/\r?\n/)
+  if (!Array.isArray(args)) throw new UserError('额外参数必须是数组或逐行文本。')
+  const parsed = args.filter(item => typeof item === 'string').map(item => item.trim()).filter(Boolean)
+  if (parsed.length > 40) throw new UserError('额外参数过多（最多 40 项）。')
+  if (parsed.some(item => item.length > 1000)) throw new UserError('单条额外参数过长。')
+  return parsed
 }
 
 function summarizeTask(task) {
@@ -121,6 +158,21 @@ function summarizeTask(task) {
     usage: task.usage?.reported ? task.usage : { reported: false },
     routing: task.routing ?? null,
     promptPreview: clip(task.prompt ?? '', 240),
+  }
+}
+
+function benefitDto(benefit) {
+  if (!benefit) return null
+  return {
+    id: benefit.id,
+    title: benefit.title,
+    titleEn: benefit.titleEn || benefit.title,
+    schedule: benefit.schedule || 'daily',
+    reward: benefit.reward || '',
+    rewardEn: benefit.rewardEn || benefit.reward || '',
+    docUrl: benefit.docUrl || '',
+    steps: Array.isArray(benefit.steps) ? benefit.steps : [],
+    stepsEn: Array.isArray(benefit.stepsEn) ? benefit.stepsEn : (Array.isArray(benefit.steps) ? benefit.steps : []),
   }
 }
 
@@ -213,6 +265,7 @@ export class AgentHubService {
           cliDetected: {},
           errors: Object.fromEntries(AGENT_CATALOG.map(agent => [agent.id, `检测失败：${error.message ?? error}`])),
           apps: {},
+          extraApps: [],
         }
         return this.detectCache
       })
@@ -317,45 +370,136 @@ export class AgentHubService {
     return null
   }
 
-  _agentDto(agent, detection) {
-    const id = agent.id
+  _agentDefs(detection) {
+    const defs = AGENT_CATALOG.map(agent => ({ ...agent, source: 'builtin', custom: false }))
+    for (const custom of this.state.customAgents) {
+      defs.push({
+        id: custom.id,
+        name: custom.name,
+        vendor: '自定义',
+        vendorEn: 'Custom',
+        glyph: (custom.name || 'C').trim().slice(0, 1).toUpperCase() || 'C',
+        accent: '#0ea5e9',
+        typeScores: CUSTOM_PROFILES[custom.profile] || CUSTOM_PROFILES.general,
+        cliCommands: [],
+        appExeNames: [],
+        appNames: null,
+        appHint: '',
+        cliHint: '自定义 CLI：提示词经 stdin 传入，额外参数按「设置」里的列表原样传递',
+        cliHintEn: 'Custom CLI: prompt is passed through stdin; extra arguments are passed as-is',
+        defaultUnit: '次',
+        quotaPeriod: 'monthly',
+        source: 'custom',
+        custom: true,
+        profile: custom.profile || 'general',
+        executable: custom.executable || '',
+        extraArgs: Array.isArray(custom.extraArgs) ? custom.extraArgs : [],
+      })
+    }
+    for (const extra of detection.extraApps || []) {
+      defs.push({
+        id: extra.id,
+        name: extra.name,
+        vendor: '桌面应用',
+        vendorEn: 'Desktop app',
+        glyph: String(extra.name || 'A').trim().slice(0, 1).toUpperCase() || 'A',
+        accent: '#64748b',
+        typeScores: DISCOVERED_TYPE_SCORES,
+        cliCommands: [],
+        appExeNames: [],
+        appNames: null,
+        appHint: extra.name,
+        cliHint: '从桌面快捷方式自动发现，未内置无头 CLI 适配器；可勾选并打开应用',
+        cliHintEn: 'Discovered from a desktop shortcut; no built-in headless adapter. Select it to keep and open it.',
+        defaultUnit: '次',
+        quotaPeriod: 'monthly',
+        source: 'discovered',
+        custom: false,
+        discovered: true,
+        appPath: extra.path || '',
+      })
+    }
+    return defs
+  }
+
+  _executableFor(def, detection, config) {
+    if (def.source === 'custom') return existsFile(def.executable) ? def.executable : ''
+    if (def.source === 'discovered') return ''
+    const override = typeof config.executable === 'string' ? config.executable.trim() : ''
+    if (override) return existsFile(override) ? override : ''
+    return detection.executables?.[def.id] || ''
+  }
+
+  _appFor(def, detection) {
+    if (def.source === 'custom') return { installed: false, path: '' }
+    if (def.source === 'discovered') return { installed: true, path: def.appPath || '' }
+    return detection.apps?.[def.id] || { installed: false, path: '' }
+  }
+
+  _agentDto(def, detection) {
+    const id = def.id
     const config = this.state.config[id] || {}
-    const executable = detection.executables?.[id] || ''
-    const app = detection.apps?.[id] || { installed: false, path: '' }
+    const executable = this._executableFor(def, detection, config)
+    const app = this._appFor(def, detection)
     const enabled = config.enabled !== false
-    const runnable = Boolean(executable) && enabled
+    const dispatchSupported = def.source === 'custom' || (def.source === 'builtin' && Boolean(ADAPTERS[id]))
+    const runnable = Boolean(executable) && enabled && dispatchSupported
+    const installed = Boolean(executable) || app.installed
+    const selectionConfigured = this.state.selection.configured === true
+    const selected = selectionConfigured ? this.state.selection.selectedIds.includes(id) : installed
+    const isNew = selectionConfigured && installed && !this.state.selection.knownIds.includes(id)
     const quota = this._quotaFor(id)
     const running = this.state.tasks.filter(task => task.agentId === id && task.status === 'running')
     const stats = this._taskStats(id)
     const latest = this.state.tasks.find(task => task.agentId === id)
     const probe = id === 'codex' ? this.probeStates.codex || null : null
+    const extraArgs = def.source === 'custom'
+      ? (Array.isArray(config.extraArgs) ? normalizeArgsSafe(config.extraArgs) : (def.extraArgs || []))
+      : (Array.isArray(config.extraArgs) ? config.extraArgs : [])
+    let connectionError = detection.errors?.[id] || ''
+    if (def.source === 'custom' && !executable) connectionError = `自定义可执行文件不存在：${def.executable || '（未填写）'}`
+    let status
+    if (running.length > 0) status = 'running'
+    else if (!enabled) status = 'disabled'
+    else if (runnable) status = 'ready'
+    else if (installed) status = dispatchSupported ? 'needs-cli' : 'desktop-only'
+    else status = 'missing'
     return {
       id,
-      name: agent.name,
-      vendor: agent.vendor,
-      vendorEn: agent.vendorEn || agent.vendor,
-      glyph: agent.glyph,
-      accent: agent.accent,
-      typeScores: agent.typeScores,
-      strengths: Object.entries(agent.typeScores)
+      name: def.name,
+      vendor: def.vendor || '',
+      vendorEn: def.vendorEn || def.vendor || '',
+      glyph: def.glyph,
+      accent: def.accent,
+      typeScores: def.typeScores,
+      strengths: Object.entries(def.typeScores)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 3)
         .map(([type]) => type),
+      source: def.source || 'builtin',
+      custom: Boolean(def.custom),
+      discovered: Boolean(def.discovered),
+      profile: def.profile || null,
+      selected,
+      isNew,
       enabled,
       runnable,
-      installed: Boolean(executable) || app.installed,
+      dispatchSupported,
+      desktopOnly: installed && !dispatchSupported,
+      installed,
       appInstalled: app.installed,
       appPath: app.path || '',
       hasCli: Boolean(executable),
       cliInstalled: Boolean(executable),
       executable: executable || '',
       configuredExecutable: typeof config.executable === 'string' ? config.executable : '',
-      extraArgs: Array.isArray(config.extraArgs) ? config.extraArgs : [],
-      connectionError: detection.errors?.[id] || '',
-      cliHint: agent.cliHint,
-      cliHintEn: agent.cliHintEn || agent.cliHint,
-      appHint: agent.appHint,
-      defaultUnit: agent.defaultUnit,
+      extraArgs,
+      connectionError,
+      cliHint: def.cliHint || '',
+      cliHintEn: def.cliHintEn || def.cliHint || '',
+      appHint: def.appHint || '',
+      defaultUnit: def.defaultUnit || '次',
+      quotaPeriod: def.quotaPeriod || 'monthly',
       quota,
       quotaKnown: Boolean(quota && !quota.expired && typeof quota.primaryQuotaPercent === 'number'),
       primaryQuotaPercent: quota && !quota.expired ? quota.primaryQuotaPercent : null,
@@ -374,21 +518,25 @@ export class AgentHubService {
         error: latest.error ?? null,
         summary: clip(latest.summary ?? '', 300),
       } : null,
-      benefit: agent.benefit ? { id: agent.benefit.id, title: agent.benefit.title, docUrl: agent.benefit.docUrl } : null,
-      status: running.length > 0
-        ? 'running'
-        : !enabled
-          ? 'disabled'
-          : runnable
-            ? 'ready'
-            : app.installed || executable
-              ? 'needs-cli'
-              : 'missing',
+      benefit: benefitDto(def.benefit),
+      status,
     }
   }
 
-  _buildAgents(detection) {
-    return AGENT_CATALOG.map(agent => this._agentDto(agent, detection))
+  _buildAllAgents(detection) {
+    return this._agentDefs(detection).map(def => this._agentDto(def, detection))
+  }
+
+  _findDef(id, detection) {
+    return this._agentDefs(detection).find(def => def.id === id) || null
+  }
+
+  async _requireDef(agentId) {
+    const id = typeof agentId === 'string' ? agentId.trim() : ''
+    const detection = await this._ensureDetection(false)
+    const def = id ? this._findDef(id, detection) : null
+    if (!def) throw new UserError('未知的 Agent。')
+    return { def, detection }
   }
 
   _defaultCwd(sessionId) {
@@ -406,23 +554,32 @@ export class AgentHubService {
     return process.cwd()
   }
 
-  _buildBenefits(agents) {
+  _buildBenefits(activeAgents) {
     const date = localDateKey()
     const result = []
-    for (const agent of agents) {
+    for (const agent of activeAgents) {
       if (!agent.benefit) continue
       const key = `${agent.id}:${date}`
-      const record = this.state.benefits[key]
+      const record = this.state.benefits[key] || {}
       result.push({
         agentId: agent.id,
         agentName: agent.name,
         benefitId: agent.benefit.id,
         title: agent.benefit.title,
-        docUrl: agent.benefit.docUrl,
+        titleEn: agent.benefit.titleEn || agent.benefit.title,
+        schedule: agent.benefit.schedule || 'daily',
+        reward: agent.benefit.reward || '',
+        rewardEn: agent.benefit.rewardEn || agent.benefit.reward || '',
+        docUrl: agent.benefit.docUrl || '',
+        steps: agent.benefit.steps || [],
+        stepsEn: agent.benefit.stepsEn || agent.benefit.steps || [],
         date,
-        claimed: Boolean(record?.claimed),
-        claimedAt: record?.claimedAt ?? null,
+        claimed: Boolean(record.claimed),
+        claimedAt: record.claimedAt ?? null,
+        openedAt: record.openedAt ?? null,
         appInstalled: Boolean(agent.appInstalled),
+        appPath: agent.appPath || '',
+        claimMode: 'assist-open',
         automated: false,
       })
     }
@@ -433,7 +590,8 @@ export class AgentHubService {
     const force = options.force === true
     const detection = await this._ensureDetection(force)
     await this._refreshAutoQuotas(force, detection)
-    const agents = this._buildAgents(detection)
+    const allAgents = this._buildAllAgents(detection)
+    const agents = allAgents.filter(agent => agent.selected)
     const tasks = this.state.tasks.slice(0, 60).map(summarizeTask)
     const benefits = this._buildBenefits(agents)
     const running = tasks.filter(task => task.status === 'running').length
@@ -449,7 +607,7 @@ export class AgentHubService {
       }
     }
     return {
-      version: 1,
+      version: 2,
       now: now(),
       today: localDateKey(),
       defaultCwd: this._defaultCwd(sessionId),
@@ -457,22 +615,36 @@ export class AgentHubService {
       loadError: this.loadError,
       lastDetectionAt: detection.refreshedAt,
       agents,
+      allAgents,
+      selection: {
+        configured: this.state.selection.configured === true,
+        selectedIds: agents.map(agent => agent.id),
+        knownIds: [...(this.state.selection.knownIds || [])],
+      },
       tasks,
       benefits,
       summary: {
         totalAgents: agents.length,
+        selectedAgents: agents.length,
+        installedDiscovered: allAgents.filter(agent => agent.installed).length,
+        catalogAgents: allAgents.length,
         connectedAgents: agents.filter(agent => agent.runnable).length,
         availableAgents: agents.filter(agent => agent.enabled !== false && agent.runnable && agent.runningCount === 0 && !agent.quotaExhausted).length,
+        unselectedInstalled: allAgents.filter(agent => agent.installed && !agent.selected).length,
+        newAgents: allAgents.filter(agent => agent.isNew).length,
+        dailyBenefitAgents: allAgents.filter(agent => agent.benefit && agent.installed).length,
         runningTasks: running,
         calibratedAgents: agents.filter(agent => agent.quotaKnown).length,
         benefitsTotal: benefits.length,
         benefitsClaimed: benefits.filter(item => item.claimed).length,
+        benefitsOpened: benefits.filter(item => item.openedAt).length,
         quotaGroups: Object.values(quotaGroups),
       },
       limits: {
         taskTimeoutMs: this.taskTimeoutMs,
         maxParallelPerAgent: 1,
         tasksStored: this.state.tasks.length,
+        maxCustomAgents: MAX_CUSTOM_AGENTS,
       },
     }
   }
@@ -506,9 +678,21 @@ export class AgentHubService {
     const routing = routeTask(snapshot.agents, { prompt, taskType: taskTypeInput, priority })
     const requestedAgentId = typeof input.agentId === 'string' && input.agentId.trim() ? input.agentId.trim() : null
     const chosenId = requestedAgentId || routing.recommendedId
-    if (!chosenId) throw new UserError(routing.reasonNoEligible || '当前没有可派发的 Agent。')
+    if (!chosenId) {
+      if (!this.state.selection.configured && snapshot.agents.length === 0) {
+        throw new UserError('本机还没有检测到可用的 Agent。请先在 Agent Hub 的「Agent 管理」里添加或勾选。')
+      }
+      const all = snapshot.allAgents || []
+      const unselected = all.find(agent => agent.id === requestedAgentId && !agent.selected)
+      if (unselected) throw new UserError(`${unselected.name} 未启用。请先在右侧栏「Agent 管理」里勾选它。`)
+      throw new UserError(routing.reasonNoEligible || '当前没有可派发的 Agent。')
+    }
     const ranked = routing.ranking.find(item => item.agentId === chosenId)
-    if (!ranked) throw new UserError('找不到指定的 Agent。')
+    if (!ranked) {
+      const known = (snapshot.allAgents || []).find(agent => agent.id === chosenId)
+      if (known && !known.selected) throw new UserError(`${known.name} 未启用。请先在右侧栏「Agent 管理」里勾选它。`)
+      throw new UserError('找不到指定的 Agent。')
+    }
     if (!ranked.eligible) throw new UserError(`${ranked.agentName} 目前不能接单：${ranked.blockedBy.join('、')}。`)
     const agent = snapshot.agents.find(item => item.id === chosenId)
     if (!agent) throw new UserError('找不到指定的 Agent。')
@@ -516,8 +700,11 @@ export class AgentHubService {
     // Validate arguments before writing a ledger entry, so a misconfigured
     // adapter produces a clear error instead of an instantly-failed task.
     let args
-    try { args = buildArgs(agent.id, mode, cwd, agent.extraArgs) }
-    catch (error) { throw new UserError(String(error.message ?? error)) }
+    if (agent.source === 'custom') args = [...(agent.extraArgs || [])]
+    else {
+      try { args = buildArgs(agent.id, mode, cwd, agent.extraArgs) }
+      catch (error) { throw new UserError(String(error.message ?? error)) }
+    }
 
     const task = {
       id: `task-${randomUUID().slice(0, 8)}`,
@@ -766,15 +953,64 @@ export class AgentHubService {
     return { snapshot: await this.getSnapshot(sessionId), taskId }
   }
 
+  async saveSelection(sessionId, payload = {}) {
+    const rawIds = Array.isArray(payload.selectedIds) ? payload.selectedIds : []
+    const detection = await this._ensureDetection(false)
+    const defs = this._agentDefs(detection)
+    const validIds = new Set(defs.map(def => def.id))
+    const selectedIds = [...new Set(rawIds.filter(id => typeof id === 'string' && validIds.has(id)))]
+    this.state.selection = {
+      configured: true,
+      selectedIds,
+      knownIds: defs.map(def => def.id),
+    }
+    this._persistSync()
+    return { snapshot: await this.getSnapshot(sessionId) }
+  }
+
+  async addCustomAgent(sessionId, payload = {}) {
+    if (this.state.customAgents.length >= MAX_CUSTOM_AGENTS) throw new UserError(`最多添加 ${MAX_CUSTOM_AGENTS} 个自定义 Agent。`)
+    const name = clip(String(payload.name ?? '').trim(), 60)
+    if (!name) throw new UserError('请填写自定义 Agent 的名称。')
+    const rawExe = String(payload.executable ?? '').trim().replace(/^"(.*)"$/, '$1')
+    if (!rawExe) throw new UserError('请填写可执行文件路径。')
+    if (rawExe.length > 1000) throw new UserError('可执行文件路径过长。')
+    const executable = path.resolve(rawExe)
+    if (!existsFile(executable)) throw new UserError(`找不到可执行文件：${executable}`)
+    const extraArgs = payload.extraArgs === undefined ? [] : normalizeArgs(payload.extraArgs)
+    const profile = Object.prototype.hasOwnProperty.call(CUSTOM_PROFILES, payload.profile) ? payload.profile : 'general'
+    const id = `custom-${randomUUID().slice(0, 8)}`
+    this.state.customAgents.push({ id, name, executable, extraArgs, profile, createdAt: now() })
+    if (this.state.selection.configured) {
+      if (!this.state.selection.selectedIds.includes(id)) this.state.selection.selectedIds.push(id)
+      if (!this.state.selection.knownIds.includes(id)) this.state.selection.knownIds.push(id)
+    }
+    this._persistSync()
+    return { agentId: id, snapshot: await this.getSnapshot(sessionId) }
+  }
+
+  async removeCustomAgent(sessionId, payload = {}) {
+    const agentId = typeof payload.agentId === 'string' ? payload.agentId.trim() : ''
+    const index = this.state.customAgents.findIndex(item => item.id === agentId)
+    if (index < 0) throw new UserError('找不到这个自定义 Agent。')
+    this.state.customAgents.splice(index, 1)
+    delete this.state.config[agentId]
+    delete this.state.manualQuotas[agentId]
+    this.state.selection.selectedIds = this.state.selection.selectedIds.filter(id => id !== agentId)
+    this.state.selection.knownIds = this.state.selection.knownIds.filter(id => id !== agentId)
+    this._persistSync()
+    return { snapshot: await this.getSnapshot(sessionId) }
+  }
+
   async saveQuota(sessionId, payload = {}) {
-    const agentId = typeof payload.agentId === 'string' ? payload.agentId : ''
-    if (!AGENT_BY_ID[agentId]) throw new UserError('未知的 Agent。')
+    const { def } = await this._requireDef(payload.agentId)
+    const agentId = def.id
     const remaining = Number(payload.remaining)
     const total = Number(payload.total)
     if (!Number.isFinite(remaining) || remaining < 0) throw new UserError('剩余额度必须是非负数字。')
     if (!Number.isFinite(total) || total <= 0) throw new UserError('总额度必须是大于 0 的数字。')
     if (remaining > total) throw new UserError('剩余额度不能大于总额度。')
-    const unit = clip(String(payload.unit ?? AGENT_BY_ID[agentId].defaultUnit ?? '').trim() || AGENT_BY_ID[agentId].defaultUnit || '单位', 24)
+    const unit = clip(String(payload.unit ?? def.defaultUnit ?? '').trim() || def.defaultUnit || '单位', 24)
     const resetAt = normalizeResetAt(payload.resetAt)
     const note = clip(String(payload.note ?? '').trim(), 200)
     this.state.manualQuotas[agentId] = { remaining, total, unit, resetAt, note, updatedAt: now() }
@@ -783,17 +1019,39 @@ export class AgentHubService {
   }
 
   async clearQuota(sessionId, payload = {}) {
-    const agentId = typeof payload.agentId === 'string' ? payload.agentId : ''
-    if (!AGENT_BY_ID[agentId]) throw new UserError('未知的 Agent。')
-    delete this.state.manualQuotas[agentId]
+    const { def } = await this._requireDef(payload.agentId)
+    delete this.state.manualQuotas[def.id]
     this._persistSync()
     return { snapshot: await this.getSnapshot(sessionId) }
   }
 
   async saveAgentConfig(sessionId, payload = {}) {
-    const agentId = typeof payload.agentId === 'string' ? payload.agentId : ''
-    if (!AGENT_BY_ID[agentId]) throw new UserError('未知的 Agent。')
+    const { def } = await this._requireDef(payload.agentId)
+    const agentId = def.id
     const patch = payload.patch && typeof payload.patch === 'object' ? payload.patch : {}
+    if (def.source === 'custom') {
+      const record = this.state.customAgents.find(item => item.id === agentId)
+      if (!record) throw new UserError('找不到这个自定义 Agent。')
+      if (Object.prototype.hasOwnProperty.call(patch, 'executable')) {
+        if (patch.executable !== null && typeof patch.executable !== 'string') throw new UserError('可执行文件路径必须是文本。')
+        const executable = String(patch.executable ?? '').trim().replace(/^"(.*)"$/, '$1')
+        if (executable) {
+          const resolved = path.resolve(executable)
+          if (!existsFile(resolved)) throw new UserError(`找不到可执行文件：${resolved}`)
+          record.executable = resolved
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'extraArgs')) record.extraArgs = normalizeArgs(patch.extraArgs)
+      if (Object.prototype.hasOwnProperty.call(patch, 'enabled')) {
+        const existing = this.state.config[agentId] || {}
+        this.state.config[agentId] = { ...existing, enabled: patch.enabled !== false }
+      }
+      this._persistSync()
+      return { snapshot: await this.getSnapshot(sessionId) }
+    }
+    if (def.source === 'discovered') {
+      throw new UserError('这是自动发现的桌面应用，没有可配置的启动器。')
+    }
     const existing = this.state.config[agentId] || {}
     const next = { ...existing }
     if (Object.prototype.hasOwnProperty.call(patch, 'executable')) {
@@ -802,15 +1060,7 @@ export class AgentHubService {
       if (executable.length > 1000) throw new UserError('可执行文件路径过长。')
       next.executable = executable
     }
-    if (Object.prototype.hasOwnProperty.call(patch, 'extraArgs')) {
-      let args = patch.extraArgs
-      if (typeof args === 'string') args = args.split(/\r?\n/)
-      if (!Array.isArray(args)) throw new UserError('额外参数必须是数组或逐行文本。')
-      const parsed = args.filter(item => typeof item === 'string').map(item => item.trim()).filter(Boolean)
-      if (parsed.length > 40) throw new UserError('额外参数过多（最多 40 项）。')
-      if (parsed.some(item => item.length > 1000)) throw new UserError('单条额外参数过长。')
-      next.extraArgs = parsed
-    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'extraArgs')) next.extraArgs = normalizeArgs(patch.extraArgs)
     if (Object.prototype.hasOwnProperty.call(patch, 'enabled')) next.enabled = patch.enabled !== false
     this.state.config[agentId] = next
     this.detectCache = null
@@ -821,9 +1071,10 @@ export class AgentHubService {
   }
 
   async resetAgentConfig(sessionId, payload = {}) {
-    const agentId = typeof payload.agentId === 'string' ? payload.agentId : ''
-    if (!AGENT_BY_ID[agentId]) throw new UserError('未知的 Agent。')
-    delete this.state.config[agentId]
+    const { def } = await this._requireDef(payload.agentId)
+    if (def.source === 'discovered') throw new UserError('这是自动发现的桌面应用，没有可重置的启动器配置。')
+    if (def.source === 'custom') throw new UserError('自定义 Agent 请直接编辑或删除。')
+    delete this.state.config[def.id]
     this.detectCache = null
     this.probeStates.codex = undefined
     this._persistSync()
@@ -832,25 +1083,26 @@ export class AgentHubService {
   }
 
   async markBenefit(sessionId, payload = {}) {
-    const agentId = typeof payload.agentId === 'string' ? payload.agentId : ''
-    const agent = AGENT_BY_ID[agentId]
-    if (!agent?.benefit) throw new UserError('这个 Agent 没有登记的每日福利。')
+    const { def } = await this._requireDef(payload.agentId)
+    if (!def.benefit) throw new UserError('这个 Agent 没有登记的每日福利。')
     const date = localDateKey()
-    const key = `${agentId}:${date}`
-    if (payload.claimed === false) delete this.state.benefits[key]
-    else this.state.benefits[key] = { claimed: true, claimedAt: now(), title: agent.benefit.title }
+    const key = `${def.id}:${date}`
+    const existing = this.state.benefits[key] || {}
+    if (payload.claimed === false) {
+      const next = { ...existing }
+      delete next.claimed
+      delete next.claimedAt
+      if (next.openedAt) this.state.benefits[key] = next
+      else delete this.state.benefits[key]
+    } else {
+      this.state.benefits[key] = { ...existing, claimed: true, claimedAt: now(), title: def.benefit.title }
+    }
     this._persistSync()
     return { snapshot: await this.getSnapshot(sessionId) }
   }
 
-  async openAgentApp(sessionId, payload = {}) {
-    const agentId = typeof payload.agentId === 'string' ? payload.agentId : ''
-    if (!AGENT_BY_ID[agentId]) throw new UserError('未知的 Agent。')
-    const detection = await this._ensureDetection(false)
-    const app = detection.apps?.[agentId]
-    if (!app?.installed) throw new UserError(`未检测到 ${AGENT_BY_ID[agentId].name} 桌面端。`)
-    const target = app.path
-    if (!target || !fs.existsSync(target)) throw new UserError(`已检测到 ${AGENT_BY_ID[agentId].name}，但没有可用于打开的应用路径。`)
+  async _openPath(target, name) {
+    if (!target || !fs.existsSync(target)) throw new UserError(`已检测到 ${name}，但没有可用于打开的应用路径。`)
     try {
       await new Promise((resolve, reject) => {
         const child = spawnDetached(target, [], { detached: true, stdio: 'ignore', windowsHide: false })
@@ -864,21 +1116,89 @@ export class AgentHubService {
         })
       })
     } catch (error) {
-      throw new UserError(`打开 ${AGENT_BY_ID[agentId].name} 失败：${error.message ?? error}`)
+      throw new UserError(`打开 ${name} 失败：${error.message ?? error}`)
     }
-    return { snapshot: await this.getSnapshot(sessionId), message: `已打开 ${AGENT_BY_ID[agentId].name}。` }
+  }
+
+  async openAgentApp(sessionId, payload = {}) {
+    const { def, detection } = await this._requireDef(payload.agentId)
+    const app = this._appFor(def, detection)
+    if (!app?.installed) throw new UserError(`未检测到 ${def.name} 桌面端。`)
+    await this._openPath(app.path, def.name)
+    return { snapshot: await this.getSnapshot(sessionId), message: `已打开 ${def.name}。` }
+  }
+
+  /**
+   * Open the official desktop app(s) that host daily benefit entries.
+   * This only launches the official client and records that it was opened;
+   * it never clicks, scripts or calls private check-in APIs.
+   */
+  async claimBenefit(sessionId, payload = {}) {
+    const detection = await this._ensureDetection(false)
+    const allAgents = this._buildAllAgents(detection)
+    const active = allAgents.filter(agent => agent.selected)
+    const date = localDateKey()
+    let targets = []
+    if (payload.all === true) {
+      targets = active.filter(agent => {
+        if (!agent.benefit || !agent.appInstalled || !agent.appPath) return false
+        const record = this.state.benefits[`${agent.id}:${date}`] || {}
+        return !record.claimed
+      })
+      if (targets.length === 0) {
+        const snapshot = await this.getSnapshot(sessionId)
+        return { snapshot, opened: [], failed: [], message: '今天可领取的福利都已标记领取，或未检测到对应桌面端。' }
+      }
+    } else {
+      const agent = active.find(item => item.id === payload.agentId)
+      if (!agent) {
+        const known = allAgents.find(item => item.id === payload.agentId)
+        if (known && !known.selected) throw new UserError(`${known.name} 未启用。请先在「Agent 管理」里勾选它。`)
+        throw new UserError('找不到指定的 Agent。')
+      }
+      if (!agent.benefit) throw new UserError('这个 Agent 没有登记的每日福利。')
+      if (!agent.appInstalled || !agent.appPath) throw new UserError(`未检测到 ${agent.name} 桌面端，请手动打开客户端领取。`)
+      targets = [agent]
+    }
+    const opened = []
+    const failed = []
+    for (const agent of targets) {
+      try {
+        await this._openPath(agent.appPath, agent.name)
+        const key = `${agent.id}:${date}`
+        const existing = this.state.benefits[key] || {}
+        this.state.benefits[key] = { ...existing, openedAt: now(), title: agent.benefit.title }
+        opened.push(agent.name)
+      } catch (error) {
+        failed.push(`${agent.name}：${error.message ?? error}`)
+      }
+    }
+    this._persistSync()
+    const snapshot = await this.getSnapshot(sessionId)
+    const message = opened.length
+      ? `已打开 ${opened.join('、')} 的官方领取入口，请按页面步骤手动领取。`
+      : '没有成功打开任何应用。'
+    return { snapshot, opened, failed, message }
   }
 
   compactStatus(snapshot, includeTasks = true, includeLogs = false) {
+    const allAgents = snapshot.allAgents || snapshot.agents
     const result = {
       today: snapshot.today,
       summary: snapshot.summary,
+      selection: {
+        configured: Boolean(snapshot.selection?.configured),
+        selectedCount: snapshot.agents.length,
+        installedDiscovered: allAgents.filter(agent => agent.installed).length,
+      },
       defaultCwd: snapshot.defaultCwd,
       agents: snapshot.agents.map(agent => ({
         id: agent.id,
         name: agent.name,
         status: agent.status,
+        selected: true,
         runnable: agent.runnable,
+        dispatchSupported: agent.dispatchSupported,
         quotaKnown: agent.quotaKnown,
         quota: agent.quota ? {
           kind: agent.quota.kind,
@@ -899,6 +1219,15 @@ export class AgentHubService {
         taskStats: { succeeded: agent.taskStats.succeeded, failed: agent.taskStats.failed, cancelled: agent.taskStats.cancelled },
         executable: agent.executable,
         connectionError: agent.connectionError,
+        benefit: agent.benefit ? { title: agent.benefit.title, reward: agent.benefit.reward } : null,
+      })),
+      unselectedAgents: allAgents.filter(agent => !agent.selected && agent.installed).map(agent => ({
+        id: agent.id,
+        name: agent.name,
+        status: agent.status,
+        dispatchSupported: agent.dispatchSupported,
+        hasCli: agent.hasCli,
+        dailyBenefit: agent.benefit ? agent.benefit.title : null,
       })),
       benefits: snapshot.benefits,
     }
@@ -935,4 +1264,8 @@ export class AgentHubService {
     })))
     this._persistSync()
   }
+}
+
+function normalizeArgsSafe(value) {
+  return Array.isArray(value) ? value.filter(item => typeof item === 'string') : []
 }

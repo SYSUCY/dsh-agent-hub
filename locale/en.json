@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent Hub · Multi-agent workbench",
-    "description": "Use the right sidebar to compare local agents’ quotas, connections and task progress. DSH can recommend an assignee from skills, known quota, load and success history, or you can choose one yourself. Supports headless dispatch through Codex, Claude Code, WorkBuddy Code CLI and Qoder CLI, manual quota calibration, and an official-app shortcut plus local check-in mark for WorkBuddy. It never auto-claims rewards or invents balances, and external agents run outside the DSH sandbox."
+    "description": "Discovers installed local agents (Claude Code, Codex, ZCode, WorkBuddy, Trae CN, Qoder, Cursor, QClaw, Qworks, Doubao and other AI desktop shortcuts) and lets you choose the ones you use. In the right sidebar, compare quotas, connections, daily free perks and task progress, and open official claim entries for WorkBuddy, Trae, Qoder and ZCode in one click. DSH can recommend an assignee from skills, known quota, load and success history; supports headless dispatch, manual quota calibration and custom CLI agents. It never auto-claims rewards or invents balances, and external agents run outside the DSH sandbox."
   }
 }

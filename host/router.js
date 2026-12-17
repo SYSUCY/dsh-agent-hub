@@ -126,8 +126,13 @@ export function routeTask(agents, input) {
     const blockedByEn = []
     if (agent.enabled === false) { blockedBy.push('已停用'); blockedByEn.push('disabled') }
     if (!agent.runnable) {
-      blockedBy.push(agent.cliInstalled ? 'CLI 尚未连接' : '未找到可执行 CLI')
-      blockedByEn.push(agent.cliInstalled ? 'CLI not connected' : 'no executable CLI found')
+      if (agent.desktopOnly) {
+        blockedBy.push('仅桌面端，未适配无头 CLI')
+        blockedByEn.push('desktop only; no headless CLI adapter')
+      } else {
+        blockedBy.push(agent.cliInstalled ? 'CLI 尚未连接' : '未找到可执行 CLI')
+        blockedByEn.push(agent.cliInstalled ? 'CLI not connected' : 'no executable CLI found')
+      }
     }
     if (agent.quotaExhausted) { blockedBy.push('额度已耗尽'); blockedByEn.push('quota exhausted') }
     if (running >= maxConcurrent) { blockedBy.push('正在执行其他任务'); blockedByEn.push('another task is running') }

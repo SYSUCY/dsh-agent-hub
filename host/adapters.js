@@ -182,8 +182,20 @@ function codexItem(event) {
 
 export function createParser(adapter) {
   const product = ADAPTERS[adapter]
-  if (!product) throw new Error(`不支持的 Agent 适配器：${adapter}`)
-  const usageMode = product.usageMode
+  const isCustom = !product && typeof adapter === 'string' && adapter.startsWith('custom-')
+  if (!product && !isCustom) throw new Error(`不支持的 Agent 适配器：${adapter}`)
+  const usageMode = product?.usageMode || 'set'
+  if (isCustom) {
+    // Custom CLI agents have no agreed JSON protocol; surface each non-empty
+    // output line as progress instead of guessing at a schema.
+    return {
+      generic: true,
+      feed(line) {
+        const text = String(line ?? '').trim()
+        return text ? [{ type: 'event', event: { type: 'log', text: text.length > 400 ? `${text.slice(0, 399)}…` : text } }] : []
+      },
+    }
+  }
   return {
     feed(line) {
       let value

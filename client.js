@@ -144,6 +144,16 @@ window.__ModuleLoader__.load({
 .ah-quota-editor{border-top:1px dashed var(--dsw-alias-border-l1);padding-top:8px;display:flex;flex-direction:column;gap:7px}
 .ah-headbtn{width:auto;min-width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:0 8px;font:inherit;font-size:11.5px;font-weight:560}
 .ah-headbtn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.ah-manage-row{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-1);padding:9px 10px}
+.ah-manage-row.selected{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 42%,var(--dsw-alias-border-l1))}
+.ah-manage-row.missing{opacity:.62}
+.ah-manage-check{flex:none;margin:3px 0 0;accent-color:var(--dsw-alias-brand-primary)}
+.ah-manage-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.ah-manage-top{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.ah-manage-top strong{font-size:12.5px;font-weight:650}
+.ah-manage-desc{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.ah-manage-row .ah-avatar{width:26px;height:26px;border-radius:8px;font-size:10px}
+.ah-onboard{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 4%,var(--dsw-alias-bg-layer-1))}
 .ah-loader{display:flex;align-items:center;justify-content:center;height:120px;color:var(--dsw-alias-label-secondary);font-size:12px}
 .ah-tabpanel:focus{outline:none}
 @media(max-width:340px){.ah-form-grid{grid-template-columns:1fr}.ah-stats{grid-template-columns:1fr 1fr}}
@@ -311,8 +321,9 @@ window.__ModuleLoader__.load({
       if (status === 'running') return { label: t('运行中', 'Running'), tone: 'running' }
       if (status === 'ready') return { label: t('空闲可用', 'Ready'), tone: 'ready' }
       if (status === 'needs-cli') return { label: t('待连接 CLI', 'CLI needed'), tone: 'warn' }
+      if (status === 'desktop-only') return { label: t('仅桌面端', 'Desktop only'), tone: 'warn' }
       if (status === 'disabled') return { label: t('已停用', 'Disabled'), tone: 'warn' }
-      return { label: t('未安装', 'Not found'), tone: '' }
+      return { label: t('未检测到', 'Not found'), tone: '' }
     }
 
     function taskStatusInfo(status, t) {
@@ -442,16 +453,19 @@ window.__ModuleLoader__.load({
           : null,
         h(QuotaBlock, { agent, zh, t, perform }),
         agent.connectionError ? h('div', { className: 'ah-task-error' }, agent.connectionError) : null,
-        agent.status === 'needs-cli' && !agent.appInstalled ? h('div', { className: 'ah-hint' }, zh ? agent.cliHint : (agent.cliHintEn || agent.cliHint)) : null,
+        (agent.status === 'needs-cli' || agent.status === 'desktop-only')
+          ? h('div', { className: 'ah-hint' }, zh ? agent.cliHint : (agent.cliHintEn || agent.cliHint))
+          : null,
         h('div', { className: 'ah-actions' },
           h('button', { className: 'ah-btn primary', type: 'button', disabled: !assignable, onClick: assign, title: !assignable ? (runningTask ? t('这个 Agent 正在执行其他任务', 'This agent is busy') : !agent.runnable ? t('尚未连接可执行 CLI', 'No executable CLI yet') : t('额度已耗尽', 'Quota exhausted')) : undefined },
             !assignable && runningTask ? t('正在执行', 'Busy') : t('派给它', 'Assign')),
           agent.appInstalled && !agent.hasCli ? h('button', { className: 'ah-btn', type: 'button', onClick: openApp }, t('打开应用', 'Open app')) : null,
-          agent.benefit ? h('button', { className: 'ah-btn text', type: 'button', onClick: () => setTab('benefits') }, t('签到入口', 'Daily perk')) : null))
+          agent.benefit ? h('button', { className: 'ah-btn text', type: 'button', onClick: () => setTab('benefits') }, t('每日福利', 'Daily perk')) : null))
     }
 
     function OverviewTab({ data, zh, t, setTab, setSelectedAgentId, perform, setNotice }) {
       const summary = data.summary
+      const configured = data.selection?.configured === true
       const stats = [
         [t('当前可接单', 'Available now'), `${summary.availableAgents ?? summary.connectedAgents}`, `/ ${summary.totalAgents}`],
         [t('运行中', 'Running'), `${summary.runningTasks}`, t('个任务', 'tasks')],
@@ -461,13 +475,31 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'ah-stack' },
         h('div', { className: 'ah-stats' }, ...stats.map(([label, value, suffix]) =>
           h('div', { className: 'ah-stat', key: label }, h('div', { className: 'ah-stat-label' }, label), h('div', { className: 'ah-stat-value' }, value, ' ', h('small', null, suffix))))),
+        !configured ? h('div', { className: 'ah-card ah-onboard' },
+          h('div', { className: 'ah-section-title' }, t('先勾选你常用的 Agent', 'Pick the agents you use')),
+          h('div', { className: 'ah-hint' }, t(
+            `已在本机发现 ${summary.installedDiscovered} 个 Agent，其中 ${summary.dailyBenefitAgents} 个有每日免费福利。到「Agent 管理」勾选常用项后，总览、推荐和福利页只展示这些 Agent；以后新装了 Agent 也会自动出现在那里。`,
+            `Found ${summary.installedDiscovered} agents on this PC; ${summary.dailyBenefitAgents} offer daily free perks. Select the ones you use in Agents; Overview, routing and Perks will then focus on them, and newly installed agents will appear there automatically.`)),
+          h('div', { className: 'ah-actions' },
+            h('button', { className: 'ah-btn primary', type: 'button', onClick: () => setTab('agents') }, t('去勾选常用 Agent', 'Choose agents')))) : null,
+        summary.unselectedInstalled > 0 && configured ? h('div', { className: 'ah-hint' },
+          t(`还有 ${summary.unselectedInstalled} 个已安装的 Agent 未勾选`, `${summary.unselectedInstalled} installed agent(s) not selected`), ' · ',
+          h('button', { className: 'ah-linkbtn', type: 'button', onClick: () => setTab('agents') }, t('去 Agent 管理调整', 'Manage agents'))) : null,
+        summary.newAgents > 0 ? h('div', { className: 'ah-card ah-onboard' },
+          h('div', { className: 'ah-section-title' }, t(`新发现 ${summary.newAgents} 个 Agent`, `${summary.newAgents} new agent(s) detected`)),
+          h('div', { className: 'ah-actions' },
+            h('button', { className: 'ah-btn primary', type: 'button', onClick: () => setTab('agents') }, t('去看看并勾选', 'Review & select')))) : null,
         summary.quotaGroups?.length ? h('div', { className: 'ah-card' },
           h('div', { className: 'ah-section-title' }, t('手动额度合计', 'Manual quota totals'), h('small', null, t('按单位分别计算', 'grouped by unit'))),
           ...summary.quotaGroups.map(group => h('div', { className: 'ah-quota-line', key: group.unit },
             h('span', { className: 'ah-quota-main' }, `${num(group.remaining)} / ${num(group.total)} ${group.unit}`),
             h('span', { className: 'ah-quota-side' }, t(`${group.agents} 个 Agent`, `${group.agents} agents`))))) : null,
-        h('div', { className: 'ah-section-title' }, t('Agent 一览', 'Agents'), h('small', null, t(`已连接 ${summary.connectedAgents} 个 CLI`, `${summary.connectedAgents} CLI connected`))),
-        ...data.agents.map(agent => h(AgentCard, { key: agent.id, agent, tasks: data.tasks, zh, t, setTab, setSelectedAgentId, perform, setNotice })),
+        h('div', { className: 'ah-section-title' }, t('Agent 一览', 'Agents'), h('small', null, t(`已勾选 ${summary.selectedAgents} 个 · 已连接 ${summary.connectedAgents} 个 CLI`, `${summary.selectedAgents} selected · ${summary.connectedAgents} CLI connected`))),
+        data.agents.length === 0
+          ? h('div', { className: 'ah-empty' },
+            configured ? t('还没有勾选任何 Agent。到「Agent 管理」里挑几个常用的吧。', 'No agents selected yet. Choose the ones you use in Agents.')
+              : t('本机暂时没有检测到可用的 Agent。可以在「Agent 管理」里重新扫描或添加自定义 CLI。', 'No agents detected yet. Rescan or add a custom CLI in Agents.'))
+          : data.agents.map(agent => h(AgentCard, { key: agent.id, agent, tasks: data.tasks, zh, t, setTab, setSelectedAgentId, perform, setNotice })),
         h('div', { className: 'ah-hint' }, t('提示：额度未校准时，推荐按中性值计算，不会编造余额。手动额度是快照，任务不会自动扣减；校准后，剩余额度比例会自动参与「帮我选」。', 'Tip: uncalibrated quotas use a neutral value and never invent a balance. Manual quotas are snapshots and tasks do not auto-decrement them. After calibration, remaining quota feeds the recommendation.')))
     }
 
@@ -635,29 +667,179 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'ah-stack' }, ...data.tasks.map(task => h(TaskCard, { key: task.id, task, zh, t, perform }))))
     }
 
-    function BenefitsTab({ data, zh, t, perform }) {
-      if (!data.benefits.length) return h('div', { className: 'ah-empty' }, t('目前没有登记的每日福利。', 'No daily benefits are registered yet.'))
+    function BenefitsTab({ data, zh, t, perform, busy, setTab }) {
+      const benefits = data.benefits || []
+      if (!benefits.length) {
+        return h('div', { className: 'ah-stack' },
+          h('div', { className: 'ah-empty' }, t('已勾选的 Agent 里没有登记每日免费福利。', 'None of the selected agents has a registered daily perk yet.')),
+          h('div', { className: 'ah-hint' }, t('带每日福利的 Agent 有 WorkBuddy（签到积分）、Trae CN（签到积分）、Qoder（每日 100 Credits）、ZCode（每日免费 Tokens）。到「Agent 管理」勾选它们即可在这里查看。', 'Agents with daily perks include WorkBuddy (check-in credits), Trae CN (check-in points), Qoder (daily 100 Credits) and ZCode (daily free tokens). Select them in Agents to see them here.')))
+      }
+      const claimedCount = benefits.filter(item => item.claimed).length
+      const unclaimedOpenable = benefits.filter(item => item.appInstalled && !item.claimed).length
       return h('div', { className: 'ah-stack' },
-        h('div', { className: 'ah-hint' }, t('福利按本机自然日记录。下面的「已领取」只是你的本地确认，不代表插件读取了官方状态。', 'Benefits are tracked per local calendar day. “Claimed” is your local confirmation; the plugin does not read the provider’s reward state.')),
-        ...data.benefits.map(benefit => h('article', { className: `ah-benefit${benefit.claimed ? ' claimed' : ''}`, key: benefit.agentId, 'data-benefit': benefit.agentId },
-          h('div', { className: 'ah-benefit-top' },
-            h('div', null, h('div', { className: 'ah-benefit-title' }, `${benefit.agentName} · ${benefit.title}`),
-              h('div', { className: 'ah-quota-meta' }, t('官方桌面端手动领取 · 每天 1 次', 'Manual claim in the official desktop app · once per day'))),
-            h('span', { className: `ah-status ${benefit.claimed ? 'ready' : 'warn'}` }, benefit.claimed ? t('今日已标记领取', 'Marked claimed') : t('今日未标记', 'Not marked today'))),
-          h('ol', { className: 'ah-steps' },
-            h('li', null, t('点下面的按钮打开 WorkBuddy 桌面端。', 'Open the WorkBuddy desktop app with the button below.')),
-            h('li', null, t('在官方客户端里点开头像 →「签到领积分」→ 按官方提示完成今日签到。', 'In the official app, click your avatar → “Check in for credits” and follow the prompt.')),
-            h('li', null, t('回到这里点「我已领取」，让今日福利有本地记录。', 'Return here and mark “I claimed it” to keep a local record.'))),
-          benefit.claimed && benefit.claimedAt ? h('div', { className: 'ah-quota-meta' }, t(`本地标记于 ${fmtDateTime(benefit.claimedAt, true)}`, `Marked locally at ${fmtDateTime(benefit.claimedAt, false)}`)) : null,
+        h('div', { className: 'ah-card' },
+          h('div', { className: 'ah-section-title' }, t('每日免费福利', 'Daily free perks'), h('small', null, t(`今日已标记 ${claimedCount} / ${benefits.length}`, `${claimedCount} / ${benefits.length} marked today`))),
+          h('div', { className: 'ah-hint' }, t('福利按本机自然日记录。「一键打开全部待领取入口」会一次启动所有今日未标记领取且已安装的官方桌面端，但不会模拟点击、不会调用非公开签到接口；到账后请点每张卡上的「我已领取」做本地记录。', 'Perks are tracked per local calendar day. “Open all claim entries” launches every installed official desktop entry not yet marked today; it never clicks or calls private check-in APIs. After claiming, press “I claimed it” on each card to keep a local record.')),
           h('div', { className: 'ah-actions' },
-            h('button', { className: 'ah-btn primary', type: 'button', disabled: !benefit.appInstalled, onClick: () => perform('openAgentApp', { agentId: benefit.agentId }, result => result.message || t('已打开桌面端。', 'Desktop app opened.')) }, t('打开 WorkBuddy 去签到', 'Open WorkBuddy to check in')),
-            benefit.claimed
-              ? h('button', { className: 'ah-btn', type: 'button', onClick: () => perform('markBenefit', { agentId: benefit.agentId, claimed: false }, () => t('已撤销今日标记。', 'Today’s local mark was cleared.')) }, t('撤销标记', 'Clear mark'))
-              : h('button', { className: 'ah-btn', type: 'button', onClick: () => perform('markBenefit', { agentId: benefit.agentId, claimed: true }, () => t('已记录今日领取（仅本机）。', 'Today’s claim recorded locally.')) }, t('我已领取', 'I claimed it'))),
-          !benefit.appInstalled ? h('div', { className: 'ah-task-error' }, t('没有检测到 WorkBuddy 桌面端；可手动打开客户端后回到这里标记。', 'WorkBuddy desktop was not detected. Open it manually, then return here to mark it.')) : null,
-          h('a', { className: 'ah-link ah-small', href: benefit.docUrl, target: '_blank', rel: 'noreferrer' }, t('查看 WorkBuddy 官方签到规则', 'Read WorkBuddy’s official check-in rules')),
-          h('div', { className: 'ah-callout' }, t('为什么不是自动代签？WorkBuddy 官方活动规则明确禁止通过脚本、插件或接口调用等方式刷取签到奖励。所以本插件只提供一键打开、步骤提醒和你的本地确认，不调用非公开签到接口。', 'Why not auto-claim? WorkBuddy’s official rules prohibit scripted, plugin or API-based claiming. This plugin only opens the official app, reminds you of the steps, and records your local confirmation.')))),
-        h('div', { className: 'ah-hint' }, t('其他 Agent 目前没有登记的每日福利。以后可通过更新插件的福利清单扩展。', 'Other agents have no registered daily benefits yet; the list can be extended in a future plugin update.')))
+            h('button', { className: 'ah-btn primary', type: 'button', disabled: busy === 'claimBenefit' || unclaimedOpenable === 0, onClick: () => perform('claimBenefit', { all: true }, result => result.message || t('已打开领取入口。', 'Claim entry opened.')) }, t('一键打开全部待领取入口', 'Open all claim entries'))),
+          data.summary?.dailyBenefitAgents > benefits.length
+            ? h('div', { className: 'ah-hint' }, t(`还有 ${data.summary.dailyBenefitAgents - benefits.length} 个带每日福利的已安装 Agent 未勾选。`, `${data.summary.dailyBenefitAgents - benefits.length} installed agent(s) with daily perks are not selected yet.`), ' ',
+              h('button', { className: 'ah-linkbtn', type: 'button', onClick: () => setTab('agents') }, t('去勾选', 'Select')))
+            : null),
+        ...benefits.map(benefit => {
+          const title = zh ? benefit.title : (benefit.titleEn || benefit.title)
+          const reward = zh ? benefit.reward : (benefit.rewardEn || benefit.reward)
+          const steps = zh ? benefit.steps : (benefit.stepsEn || benefit.steps)
+          const claimed = benefit.claimed
+          const opened = Boolean(benefit.openedAt)
+          const status = claimed ? t('今日已领取', 'Claimed today') : opened ? t('已打开入口，待确认', 'Opened, not marked') : t('今日未领取', 'Not claimed today')
+          return h('article', { className: `ah-benefit${claimed ? ' claimed' : ''}`, key: benefit.agentId, 'data-benefit': benefit.agentId },
+            h('div', { className: 'ah-benefit-top' },
+              h('div', null, h('div', { className: 'ah-benefit-title' }, `${benefit.agentName} · ${title}`),
+                h('div', { className: 'ah-quota-meta' }, t('每日可领 · 官方客户端内领取', 'Daily · claim in the official client'))),
+              h('span', { className: `ah-status ${claimed ? 'ready' : 'warn'}` }, status)),
+            reward ? h('div', { className: 'ah-hint' }, reward) : null,
+            steps?.length ? h('ol', { className: 'ah-steps' }, ...steps.map((step, index) => h('li', { key: index }, step))) : null,
+            (claimed && benefit.claimedAt) || opened ? h('div', { className: 'ah-quota-meta' },
+              [
+                claimed && benefit.claimedAt ? t(`本地标记于 ${fmtDateTime(benefit.claimedAt, true)}`, `Marked locally at ${fmtDateTime(benefit.claimedAt, false)}`) : null,
+                opened ? t(`今日已打开过领取入口 ${fmtClock(benefit.openedAt, zh)}`, `Claim entry opened today at ${fmtClock(benefit.openedAt, false)}`) : null,
+              ].filter(Boolean).join(' · ')) : null,
+            h('div', { className: 'ah-actions' },
+              h('button', { className: 'ah-btn primary', type: 'button', disabled: !benefit.appInstalled || busy === 'claimBenefit', onClick: () => perform('claimBenefit', { agentId: benefit.agentId }, result => result.message || t('已打开领取入口。', 'Claim entry opened.')) }, t('打开应用领取', 'Open app to claim')),
+              claimed
+                ? h('button', { className: 'ah-btn', type: 'button', onClick: () => perform('markBenefit', { agentId: benefit.agentId, claimed: false }, () => t('已撤销今日标记。', 'Today’s local mark was cleared.')) }, t('撤销标记', 'Clear mark'))
+                : h('button', { className: 'ah-btn', type: 'button', onClick: () => perform('markBenefit', { agentId: benefit.agentId, claimed: true }, () => t('已记录今日领取（仅本机）。', 'Today’s claim recorded locally.')) }, t('我已领取', 'I claimed it'))),
+            !benefit.appInstalled ? h('div', { className: 'ah-task-error' }, t(`没有检测到 ${benefit.agentName} 桌面端；可手动打开客户端领取后回到这里标记。`, `${benefit.agentName} desktop was not detected. Open it manually, then mark it here.`)) : null,
+            benefit.docUrl ? h('a', { className: 'ah-link ah-small', href: benefit.docUrl, target: '_blank', rel: 'noreferrer' }, t('查看官方活动/规则说明', 'Official rules / event page')) : null,
+            h('div', { className: 'ah-callout' }, t('为什么不自动代签？WorkBuddy、Trae 等官方活动规则限制通过脚本、插件或接口自动刷取奖励，且没有公开的签到接口。本插件只做「打开官方入口 + 步骤提醒 + 本地确认」，不会模拟点击或调用非公开接口。', 'Why not auto-claim? Official rules such as WorkBuddy’s and Trae’s prohibit scripted or plugin-based claiming, and there is no public check-in API. This plugin only opens the official entry, shows steps and records your local confirmation; it never simulates clicks or calls private APIs.')))
+        }))
+    }
+
+    function AgentManagerTab({ data, zh, t, perform, busy, setTab }) {
+      const all = data.allAgents || []
+      const installed = all.filter(agent => agent.installed)
+      const missing = all.filter(agent => !agent.installed)
+      const activeIds = data.agents.map(agent => agent.id)
+      const activeKey = [...activeIds].sort().join(',')
+      const configured = data.selection?.configured === true
+      const [pendingIds, setPendingIds] = React.useState(null)
+      const current = pendingIds ?? new Set(activeIds)
+      const pendingKey = [...current].sort().join(',')
+      const dirty = pendingKey !== activeKey
+      const [customName, setCustomName] = React.useState('')
+      const [customExe, setCustomExe] = React.useState('')
+      const [customArgs, setCustomArgs] = React.useState('')
+      const [customProfile, setCustomProfile] = React.useState('general')
+      const [formError, setFormError] = React.useState(null)
+      React.useEffect(() => {
+        // Drop local edits once the saved selection changes (e.g. after save or tool call).
+        setPendingIds(null)
+      }, [activeKey, data.selection?.configured])
+      const toggle = (id, checked) => {
+        setPendingIds(previous => {
+          const next = new Set(previous ?? activeIds)
+          if (checked) next.add(id)
+          else next.delete(id)
+          return next
+        })
+      }
+      const selectInstalled = () => setPendingIds(new Set(installed.map(agent => agent.id)))
+      const clearAll = () => setPendingIds(new Set())
+      async function save() {
+        const result = await perform('saveSelection', { selectedIds: [...current] }, () => t('已保存常用 Agent 勾选。', 'Agent selection saved.'))
+        if (result) setPendingIds(null)
+      }
+      async function rescan() {
+        await perform('refresh', {}, () => t('已重新扫描本机 Agent。', 'Rescanned local agents.'))
+        setPendingIds(null)
+      }
+      async function removeCustom(agentId) {
+        const result = await perform('removeCustomAgent', { agentId }, () => t('已删除自定义 Agent。', 'Custom agent removed.'))
+        if (result) setPendingIds(null)
+      }
+      async function addCustom(event) {
+        event.preventDefault()
+        setFormError(null)
+        if (!customName.trim()) { setFormError(t('请填写名称。', 'Please enter a name.')); return }
+        if (!customExe.trim()) { setFormError(t('请填写可执行文件路径。', 'Please enter the executable path.')); return }
+        const result = await perform('addCustomAgent', {
+          name: customName, executable: customExe, extraArgs: customArgs, profile: customProfile,
+        }, () => t('已添加自定义 Agent 并启用。', 'Custom agent added and selected.'))
+        if (result) { setCustomName(''); setCustomExe(''); setCustomArgs(''); setCustomProfile('general') }
+      }
+      const renderRow = agent => {
+        const checked = current.has(agent.id)
+        const info = statusInfo(agent.status, t)
+        return h('div', { className: `ah-manage-row${checked ? ' selected' : ''}${agent.installed ? '' : ' missing'}`, key: agent.id, 'data-agent-choice': agent.id },
+          h('input', {
+            className: 'ah-manage-check', type: 'checkbox', checked, disabled: !agent.installed,
+            'aria-label': t(`启用 ${agent.name}`, `Enable ${agent.name}`),
+            onChange: event => toggle(agent.id, event.target.checked),
+          }),
+          h('div', { className: 'ah-avatar', style: { background: agent.accent }, 'aria-hidden': true }, agent.glyph),
+          h('div', { className: 'ah-manage-main' },
+            h('div', { className: 'ah-manage-top' },
+              h('strong', null, agent.name),
+              agent.vendor ? h('span', { className: 'ah-vendor' }, zh ? agent.vendor : (agent.vendorEn || agent.vendor)) : null,
+              h('span', { className: `ah-status ${info.tone}` }, info.label),
+              agent.isNew ? h('span', { className: 'ah-tag' }, t('新发现', 'New')) : null,
+              agent.custom ? h('span', { className: 'ah-tag' }, t('自定义', 'Custom')) : null,
+              agent.discovered ? h('span', { className: 'ah-tag' }, t('桌面发现', 'Discovered')) : null),
+            h('div', { className: 'ah-manage-desc' },
+              agent.benefit ? h('span', { className: 'ah-chip' }, t(`每日福利：${agent.benefit.title}`, `Daily perk: ${agent.benefit.titleEn || agent.benefit.title}`)) : null,
+              agent.runnable ? h('span', { className: 'ah-chip' }, t('可无头派发', 'CLI dispatch')) : null,
+              agent.executable ? h('span', { className: 'ah-mono' }, clip(agent.executable, 72)) : null,
+              !agent.executable && agent.appPath ? h('span', { className: 'ah-mono' }, clip(agent.appPath, 72)) : null),
+            agent.connectionError ? h('div', { className: 'ah-task-error' }, agent.connectionError) : null),
+          agent.source === 'custom'
+            ? h('button', { className: 'ah-btn danger', type: 'button', disabled: busy === 'removeCustomAgent', onClick: () => removeCustom(agent.id) }, t('删除', 'Delete'))
+            : null)
+      }
+      return h('div', { className: 'ah-stack' },
+        !configured ? h('div', { className: 'ah-card ah-onboard' },
+          h('div', { className: 'ah-section-title' }, t('发现本机 Agent，勾选你常用的', 'Agents found on this PC — pick the ones you use')),
+          h('div', { className: 'ah-hint' }, t(
+            `已检测到 ${installed.length} 个已安装的 Agent，其中 ${installed.filter(agent => agent.benefit).length} 个支持每日免费领取。勾选并保存后，总览、任务推荐和福利页只展示你勾选的 Agent；未勾选的会被隐藏，之后可随时回来调整。`,
+            `Detected ${installed.length} installed agents, ${installed.filter(agent => agent.benefit).length} of which offer daily free perks. After you save, Overview, routing and Perks only show the selected agents; unselected ones stay hidden here and can be re-enabled anytime.`))) : null,
+        h('div', { className: 'ah-section-title' },
+          t(`已安装并可管理（${installed.length}）`, `Installed & manageable (${installed.length})`),
+          h('span', { className: 'ah-actions' },
+            h('button', { className: 'ah-linkbtn', type: 'button', onClick: selectInstalled }, t('全选已安装', 'Select installed')),
+            h('button', { className: 'ah-linkbtn', type: 'button', onClick: clearAll }, t('清空', 'Clear')),
+            h('button', { className: 'ah-linkbtn', type: 'button', disabled: busy === 'refresh', onClick: rescan }, t('重新扫描', 'Rescan')))),
+        h('div', { className: 'ah-hint' }, t('勾选 = 保留为常用 Agent；取消勾选 = 从总览、推荐和福利里移除。之后新装的 Agent 会在重新扫描/自动检测后带「新发现」标记出现在这里。', 'Checked = kept as a common agent; unchecked = removed from Overview, routing and Perks. Newly installed agents appear here with a “New” badge after a rescan or automatic detection.')),
+        installed.length === 0
+          ? h('div', { className: 'ah-empty' }, t('本机还没有检测到 Agent。点「重新扫描」，或在下面添加一个自定义 CLI。', 'No agent detected yet. Press Rescan or add a custom CLI below.'))
+          : h('div', { className: 'ah-stack' }, ...installed.map(renderRow)),
+        h('div', { className: 'ah-actions' },
+          h('button', { className: 'ah-btn primary', type: 'button', disabled: busy === 'saveSelection' || (configured && !dirty), onClick: save },
+            busy === 'saveSelection' ? t('保存中…', 'Saving…') : configured ? t(`保存勾选（已选 ${current.size} 个）`, `Save selection (${current.size})`) : t(`保存并开始使用（已选 ${current.size} 个）`, `Save and start (${current.size})`))),
+        missing.length ? h('details', { className: 'ah-details' },
+          h('summary', null, t(`未检测到的 Agent（${missing.length}）`, `Not detected (${missing.length})`)),
+          h('div', { className: 'ah-stack', style: { marginTop: '7px' } }, ...missing.map(renderRow))) : null,
+        h('details', { className: 'ah-settings-card', style: { marginTop: '4px' } },
+          h('summary', null, h('span', null, t('添加自定义 CLI Agent', 'Add a custom CLI agent')), h('span', { className: 'ah-chev', 'aria-hidden': true }, '▸')),
+          h('form', { className: 'ah-settings-body', onSubmit: addCustom },
+            h('div', { className: 'ah-hint' }, t('遇到没有内置适配器的新 Agent 时使用：填它的无头 CLI 可执行文件和启动参数，提示词会通过 stdin 传入，参数按行原样传递、不经过 shell。', 'Use this for an agent without a built-in adapter: provide its headless CLI executable and arguments; the prompt is passed through stdin and arguments are passed line by line without a shell.')),
+            h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('名称', 'Name')),
+              h('input', { className: 'ah-input', type: 'text', value: customName, maxLength: 60, placeholder: t('例如：Windsurf CLI', 'e.g. Windsurf CLI'), onChange: event => setCustomName(event.target.value) })),
+            h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('可执行文件', 'Executable')),
+              h('input', { className: 'ah-input ah-mono', type: 'text', value: customExe, placeholder: t('例如：C:\\\\path\\\\to\\\\agent.exe', 'e.g. C:\\\\path\\\\to\\\\agent.exe'), onChange: event => setCustomExe(event.target.value) })),
+            h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('额外参数（每行一个）', 'Extra arguments (one per line)')),
+              h('textarea', { className: 'ah-textarea', style: { minHeight: '52px', fontFamily: 'ui-monospace,SFMono-Regular,Consolas,monospace', fontSize: '11px' }, value: customArgs, placeholder: t('例如：-p', 'e.g. -p'), onChange: event => setCustomArgs(event.target.value) })),
+            h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('能力类型', 'Capability')),
+              h('select', { className: 'ah-select', value: customProfile, onChange: event => setCustomProfile(event.target.value) },
+                h('option', { value: 'general' }, t('通用', 'General')),
+                h('option', { value: 'coding' }, t('编程开发', 'Coding')),
+                h('option', { value: 'office' }, t('办公文档', 'Office')),
+                h('option', { value: 'research' }, t('调研分析', 'Research')),
+                h('option', { value: 'writing' }, t('写作润色', 'Writing')))),
+            formError ? h('div', { className: 'ah-task-error' }, formError) : null,
+            h('div', { className: 'ah-actions' },
+              h('button', { className: 'ah-btn primary', type: 'submit', disabled: busy === 'addCustomAgent' }, busy === 'addCustomAgent' ? t('添加中…', 'Adding…') : t('添加并启用', 'Add & enable')))),
+        ),
+        h('div', { className: 'ah-hint' }, t('本机状态文件：', 'Local state file: '), h('span', { className: 'ah-mono' }, data.statePath)))
     }
 
     function AgentSettingsCard({ agent, zh, t, perform }) {
@@ -699,12 +881,15 @@ window.__ModuleLoader__.load({
     }
 
     function SettingsTab({ data, zh, t, perform }) {
+      const builtinAgents = data.agents.filter(agent => agent.source === 'builtin')
       return h('div', { className: 'ah-stack' },
         h('div', { className: 'ah-card' },
           h('div', { className: 'ah-section-title' }, t('连接与设置', 'Connections & settings')),
-          h('div', { className: 'ah-hint' }, t('插件调用本机已有的 Agent CLI，沿用它们各自的登录态。内置无头适配器用于 Codex、Claude Code、WorkBuddy Code CLI 与 Qoder CLI；Trae 需连接可用的 CLI 并填写启动参数。', 'The hub calls local agent CLIs and reuses their own logins. Built-in headless adapters cover Codex, Claude Code, WorkBuddy Code CLI and Qoder CLI; Trae requires a connected CLI and its launch arguments.')),
+          h('div', { className: 'ah-hint' }, t('插件调用本机已有的 Agent CLI，沿用它们各自的登录态。内置无头适配器用于 Codex、Claude Code、WorkBuddy Code CLI 与 Qoder CLI；Trae 需连接可用的 CLI 并填写启动参数；其他桌面端和自定义 CLI 的增删在「Agent 管理」里。', 'The hub calls local agent CLIs and reuses their own logins. Built-in headless adapters cover Codex, Claude Code, WorkBuddy Code CLI and Qoder CLI; Trae needs a connected CLI and launch arguments; manage other desktop apps and custom CLIs in Agents.')),
           h('div', { className: 'ah-callout' }, t('注意：外部 Agent 运行在 DSH 自己的沙箱之外。只有你在派发时勾选允许修改，或 Agent 被显式设为可写模式，任务才会以可写参数启动。', 'Note: external agents run outside DSH’s own sandbox. A task starts with write flags only when you tick the allow-edits option or explicitly choose write mode.'))),
-        ...data.agents.map(agent => h(AgentSettingsCard, { key: agent.id, agent, zh, t, perform })),
+        builtinAgents.length === 0
+          ? h('div', { className: 'ah-empty' }, t('没有已勾选的内置 Agent。到「Agent 管理」里启用需要的 Agent。', 'No built-in agent is selected. Enable the ones you need in Agents.'))
+          : builtinAgents.map(agent => h(AgentSettingsCard, { key: agent.id, agent, zh, t, perform })),
         h('div', { className: 'ah-hint' }, t('本机状态文件：', 'Local state file: '), h('span', { className: 'ah-mono' }, data.statePath)))
     }
 
@@ -768,6 +953,7 @@ window.__ModuleLoader__.load({
       const tabDefs = [
         ['overview', t('总览', 'Overview'), null],
         ['tasks', t('任务', 'Tasks'), data?.summary?.runningTasks || null],
+        ['agents', t('Agent 管理', 'Agents'), data?.summary?.newAgents || null],
         ['benefits', t('福利', 'Perks'), data?.summary?.benefitsClaimed || null],
         ['settings', t('设置', 'Settings'), null],
       ]
@@ -777,7 +963,8 @@ window.__ModuleLoader__.load({
       else if (!data) body = h('div', { className: 'ah-empty' }, error || t('暂时无法读取状态。', 'Could not read status yet.'))
       else if (tab === 'overview') body = h(OverviewTab, { data, zh, t, setTab, setSelectedAgentId, perform, setNotice })
       else if (tab === 'tasks') body = h(TasksTab, { data, draft, setDraft, selectedAgentId, setSelectedAgentId, zh, t, perform, busy, routing, setRouting, setError: setActionError, setNotice, routeVersionRef })
-      else if (tab === 'benefits') body = h(BenefitsTab, { data, zh, t, perform })
+      else if (tab === 'agents') body = h(AgentManagerTab, { data, zh, t, perform, busy, setTab })
+      else if (tab === 'benefits') body = h(BenefitsTab, { data, zh, t, perform, busy, setTab })
       else body = h(SettingsTab, { data, zh, t, perform })
 
       return h('div', { className: 'ah-root', 'data-agent-hub': 'root' },
