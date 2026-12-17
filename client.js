@@ -4,12 +4,12 @@
  * and sends explicit owner actions back to the same Host service.
  */
 window.__ModuleLoader__.load({
-  id: '@local/agent-hub',
+  id: '@sysucy/agent-hub',
   factory(require) {
     const React = require('react')
     const h = React.createElement
     const API = '/plugins/agent-hub'
-    const TAB_ID = '@local/agent-hub'
+    const TAB_ID = '@sysucy/agent-hub'
     const TAB_KIND = 'agent-hub'
 
     const CSS = `

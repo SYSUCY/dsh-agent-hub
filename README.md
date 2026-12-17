@@ -2,7 +2,14 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.6.0（开源准备版，MIT）。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.6.1（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+
+<p align="center">
+  <img src="docs/preview-overview.png" width="360" alt="总览：额度节奏、提醒与趋势" />
+  <img src="docs/preview-usage.png" width="360" alt="用量：基于本机会话日志的 Token 与积分统计" />
+</p>
+
+> 上图由插件真实组件按示例快照渲染（含示例额度窗口），用于展示界面布局与主要信息。
 
 ## 功能总览
 
@@ -149,13 +156,17 @@
 
 ## 安装与开发
 
-- 包名：`@local/agent-hub`，类型：ESM，无第三方运行时依赖（仅使用 Node 内置模块）。
+- 包名：`@sysucy/agent-hub`，类型：ESM，无第三方运行时依赖（仅使用 Node 内置模块）。GitHub：<https://github.com/SYSUCY/dsh-agent-hub>。
 - 目录结构：
   - `index.js`：Host 入口（工具注册、Web 路由）
   - `host/catalog.js`：内置 Agent、能力预设、福利元数据
   - `host/detect.js`：环境探测（CLI/注册表/AppX/快捷方式/桌面发现）
   - `host/service.js`：状态、勾选、自定义 Agent、额度、福利、任务生命周期
   - `host/router.js`：确定性路由；`host/adapters.js`：无头 CLI 参数与输出解析；`host/codex-probe.js`：Codex 额度只读探测
+  - `host/quota-probes.js` / `host/agent-quota-probes.js`：Claude Code 与 WorkBuddy / Qoder / 智谱 / Kimi 的官方只读额度探测
+  - `host/quota-pace.js`：额度节奏（已用 vs 时间进度）、重置倒计时、趋势与预计耗尽
+  - `host/usage-stats.js`：本机会话日志的 Token / 积分统计（Claude Code / Codex / WorkBuddy / Qoder / DSH）
+  - `docs/`：README 界面预览图（由真实组件渲染的示例快照）
   - `client.js`：右侧栏 UI（React，无构建步骤）
 - 本地安装：在 DSH 插件管理中选择本地目录，或用 `plugin_manager` 的 `install_bundle` 指向本目录；安装/更新后重启或重载 DSH 生效。
 - 自测建议：

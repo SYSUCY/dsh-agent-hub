@@ -1,8 +1,8 @@
 {
-  "name": "@local/agent-hub",
-  "version": "0.6.0",
+  "name": "@sysucy/agent-hub",
+  "version": "0.6.1",
   "type": "module",
-  "description": "Right-sidebar DSH plugin that auto-discovers local AI agents, lets users pick the ones they use, routes tasks, tracks quotas and opens official daily-perk entries.",
+  "description": "DSH right-sidebar plugin: auto-discover local AI agents, pick the ones you use, read-only official quota probes with pace & burn-rate ETA, local session usage stats, daily free perks, and task routing/dispatch.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -17,7 +17,8 @@
     "locale/*.json",
     "README.md",
     "LICENSE",
-    "icon.svg"
+    "icon.svg",
+    "docs"
   ],
   "dsh": {
     "bundle": {
@@ -51,5 +52,14 @@
     "claude-code",
     "quota",
     "daily-checkin"
-  ]
+  ],
+  "homepage": "https://github.com/SYSUCY/dsh-agent-hub#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SYSUCY/dsh-agent-hub.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SYSUCY/dsh-agent-hub/issues"
+  },
+  "author": "SYSUCY"
 }
