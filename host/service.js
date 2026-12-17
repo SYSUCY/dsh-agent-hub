@@ -20,6 +20,7 @@ import { routeTask, normalizePriority, normalizeTaskType, resolveTaskType, class
 import { detectEnvironment } from './detect.js'
 import { probeCodexRateLimits } from './codex-probe.js'
 import { probeClaudeUsage } from './quota-probes.js'
+import { probeWorkBuddyQuota, probeQoderUsage, probeZhipuQuota, probeKimiQuota } from './agent-quota-probes.js'
 
 export class UserError extends Error {
   constructor(message, code = 'user_error') {
@@ -301,20 +302,61 @@ export class AgentHubService {
 
   async _refreshAutoQuotas(force = false, detection = null) {
     const env = detection || await this._ensureDetection()
-    const codexExecutable = env.executables?.codex || ''
-    const claudeAvailable = Boolean(env.executables?.['claude-code']) || Boolean(env.configDetected?.['claude-code'])
-    if (!codexExecutable) {
-      this.autoQuotas.codex = null
-      this.probeStates.codex = undefined
-    }
-    if (!claudeAvailable) {
-      this.autoQuotas['claude-code'] = null
-      this.probeStates['claude-code'] = undefined
-    }
+    const probes = [
+      {
+        id: 'codex', label: 'Codex 官方只读',
+        available: Boolean(env.executables?.codex),
+        okZh: '已从 Codex 官方只读接口读取额度', okEn: 'Read official Codex quota (read-only) at',
+        failZh: 'Codex 官方额度暂不可用。', failEn: 'Official Codex quota is not available right now.',
+        run: () => probeCodexRateLimits(env.executables.codex),
+      },
+      {
+        id: 'claude-code', label: 'Claude 官方只读',
+        available: Boolean(env.executables?.['claude-code']) || Boolean(env.configDetected?.['claude-code']),
+        okZh: '已从 Claude Code 官方只读接口读取额度', okEn: 'Read official Claude Code quota (read-only) at',
+        failZh: 'Claude 官方额度暂不可用。', failEn: 'Official Claude Code usage is not available right now.',
+        run: () => probeClaudeUsage(),
+      },
+      {
+        id: 'workbuddy', label: 'WorkBuddy 官方只读',
+        available: Boolean(env.apps?.workbuddy?.installed) || Boolean(env.configDetected?.workbuddy),
+        okZh: '已从 WorkBuddy 官方只读接口读取积分', okEn: 'Read official WorkBuddy credits (read-only) at',
+        failZh: 'WorkBuddy 官方积分暂不可用。', failEn: 'Official WorkBuddy credits are not available right now.',
+        run: () => probeWorkBuddyQuota(),
+      },
+      {
+        id: 'qoder', label: 'Qoder 官方只读',
+        available: Boolean(env.apps?.qoder?.installed) || Boolean(env.configDetected?.qoder),
+        okZh: '已读取 Qoder 官方用量', okEn: 'Read official Qoder usage at',
+        failZh: 'Qoder 官方用量暂不可用。', failEn: 'Qoder usage is not available right now.',
+        run: () => probeQoderUsage(),
+      },
+      {
+        id: 'zcode', label: '智谱 Coding Plan 只读',
+        available: Boolean(env.apps?.zcode?.installed) || Boolean(env.configDetected?.zcode),
+        okZh: '已从智谱 Coding Plan 只读接口读取额度', okEn: 'Read Zhipu Coding Plan quota (read-only) at',
+        failZh: '智谱 Coding Plan 额度暂不可用。', failEn: 'Zhipu Coding Plan quota is not available right now.',
+        run: () => probeZhipuQuota(),
+      },
+      {
+        id: 'kimi', label: 'Kimi Coding Plan 只读',
+        available: Boolean(env.executables?.kimi) || Boolean(env.configDetected?.kimi),
+        okZh: '已从 Kimi Coding Plan 只读接口读取额度', okEn: 'Read Kimi Coding Plan quota (read-only) at',
+        failZh: 'Kimi Coding Plan 额度暂不可用。', failEn: 'Kimi Coding Plan quota is not available right now.',
+        run: () => probeKimiQuota(),
+      },
+    ]
     const stale = id => !this.probeStates[id] || force || now() - this.probeStates[id].at >= QUOTA_PROBE_TTL_MS
-    const needCodex = Boolean(codexExecutable) && stale('codex')
-    const needClaude = claudeAvailable && stale('claude-code')
-    if (!needCodex && !needClaude) return
+    const pending = []
+    for (const probe of probes) {
+      if (!probe.available) {
+        this.autoQuotas[probe.id] = null
+        this.probeStates[probe.id] = undefined
+        continue
+      }
+      if (stale(probe.id)) pending.push(probe)
+    }
+    if (pending.length === 0) return
     if (this.probePromise) return this.probePromise
     this.probePromise = (async () => {
       const timeText = ts => {
@@ -322,48 +364,31 @@ export class AgentHubService {
         const timeEn = new Date(ts).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
         return { timeZh, timeEn }
       }
-      if (needCodex) {
-        const result = await probeCodexRateLimits(codexExecutable)
-        if (this.disposed) return
-        if (result.ok) {
-          this.autoQuotas.codex = result
-          const { timeZh, timeEn } = timeText(result.updatedAt)
-          this.probeStates.codex = {
-            at: now(), ok: true, reason: null,
-            message: `已从 Codex 官方只读接口读取额度（${timeZh}）`,
-            messageEn: `Read official Codex quota (read-only) at ${timeEn}`,
-          }
-        } else {
-          this.autoQuotas.codex = null
-          this.probeStates.codex = {
-            at: now(), ok: false, reason: result.reason,
-            message: result.message || 'Codex 官方额度暂不可用。',
-            messageEn: result.reason === 'not_authenticated'
-              ? 'Codex CLI is not signed in; sign in to read official quota.'
-              : (result.reason === 'no_executable' ? 'Codex executable was not found.' : 'Official Codex quota is not available right now.'),
-          }
+      const settled = await Promise.allSettled(pending.map(async probe => {
+        try { return { probe, result: await probe.run() } }
+        catch (error) {
+          return { probe, result: { ok: false, reason: 'failed', message: `${probe.failZh}（${error?.message ?? error}）`, messageEn: probe.failEn } }
         }
-      }
-      if (needClaude) {
-        const result = await probeClaudeUsage()
-        if (this.disposed) return
-        if (result.ok) {
-          this.autoQuotas['claude-code'] = result
-          const { timeZh, timeEn } = timeText(result.updatedAt)
-          this.probeStates['claude-code'] = {
+      }))
+      if (this.disposed) return
+      for (const item of settled) {
+        if (item.status !== 'fulfilled') continue
+        const { probe, result } = item.value
+        if (result?.ok) {
+          result.sourceLabel = result.sourceLabel || probe.label
+          this.autoQuotas[probe.id] = result
+          const { timeZh, timeEn } = timeText(result.updatedAt || now())
+          this.probeStates[probe.id] = {
             at: now(), ok: true, reason: null,
-            message: `已从 Claude Code 官方只读接口读取额度（${timeZh}）`,
-            messageEn: `Read official Claude Code quota (read-only) at ${timeEn}`,
+            message: `${probe.okZh}（${timeZh}）`,
+            messageEn: `${probe.okEn} ${timeEn}`,
           }
         } else {
-          this.autoQuotas['claude-code'] = null
-          const reason = result.reason
-          this.probeStates['claude-code'] = {
-            at: now(), ok: false, reason,
-            message: result.message || 'Claude 官方额度暂不可用。',
-            messageEn: reason === 'not_authenticated'
-              ? 'Claude Code is not signed in, or the stored OAuth token expired; sign in with Claude CLI.'
-              : (reason === 'timeout' ? 'Claude usage request timed out.' : 'Official Claude Code usage is not available right now.'),
+          this.autoQuotas[probe.id] = null
+          this.probeStates[probe.id] = {
+            at: now(), ok: false, reason: result?.reason || 'failed',
+            message: result?.message || probe.failZh,
+            messageEn: result?.messageEn || probe.failEn || 'Official quota is not available right now.',
           }
         }
       }
@@ -406,27 +431,48 @@ export class AgentHubService {
       }
     }
     const autoProbe = this.autoQuotas[agentId]
-    if (autoProbe && (agentId === 'codex' || agentId === 'claude-code')) {
-      const auto = autoProbe
-      const primary = auto.primary
-      const exhausted = Boolean(auto.rateLimitReachedType) || !primary || primary.remainingPercent <= 0
-      const creditsDepleted = auto.credits && auto.credits.hasCredits === false && auto.credits.unlimited !== true
-      return {
-        kind: 'auto',
-        remaining: null,
-        total: 100,
-        unit: '%',
-        percent: primary?.remainingPercent ?? 0,
-        primaryQuotaPercent: primary?.remainingPercent ?? 0,
-        exhausted: exhausted || Boolean(creditsDepleted),
-        resetAt: primary?.resetsAt ?? null,
-        note: '',
-        updatedAt: auto.updatedAt,
-        windows: auto.windows,
-        planType: auto.planType,
-        credits: auto.credits,
-        rateLimitReachedType: auto.rateLimitReachedType,
-        sourceLabel: agentId === 'claude-code' ? 'Claude 官方只读' : 'Codex 官方只读',
+    if (autoProbe && typeof autoProbe === 'object') {
+      if (autoProbe.kind === 'balance') {
+        return {
+          kind: 'auto-balance',
+          remaining: autoProbe.remaining,
+          total: autoProbe.total,
+          unit: autoProbe.unit || '积分',
+          percent: autoProbe.percent,
+          primaryQuotaPercent: autoProbe.percent,
+          exhausted: Boolean(autoProbe.exhausted),
+          expired: false,
+          resetAt: autoProbe.resetAt ?? null,
+          note: autoProbe.planName ? String(autoProbe.planName) : '',
+          updatedAt: autoProbe.updatedAt ?? null,
+          planName: autoProbe.planName || null,
+          unlimited: Boolean(autoProbe.unlimited),
+          isPaid: Boolean(autoProbe.isPaid),
+          fromCache: Boolean(autoProbe.fromCache),
+          sourceLabel: autoProbe.sourceLabel || '官方只读',
+        }
+      }
+      if (Array.isArray(autoProbe.windows) && autoProbe.windows.length) {
+        const primary = autoProbe.primary || autoProbe.windows[0]
+        const exhausted = Boolean(autoProbe.rateLimitReachedType) || !primary || primary.remainingPercent <= 0
+        const creditsDepleted = autoProbe.credits && autoProbe.credits.hasCredits === false && autoProbe.credits.unlimited !== true
+        return {
+          kind: 'auto',
+          remaining: null,
+          total: 100,
+          unit: '%',
+          percent: primary?.remainingPercent ?? 0,
+          primaryQuotaPercent: primary?.remainingPercent ?? 0,
+          exhausted: exhausted || Boolean(creditsDepleted),
+          resetAt: primary?.resetsAt ?? null,
+          note: '',
+          updatedAt: autoProbe.updatedAt,
+          windows: autoProbe.windows,
+          planType: autoProbe.planType,
+          credits: autoProbe.credits,
+          rateLimitReachedType: autoProbe.rateLimitReachedType,
+          sourceLabel: autoProbe.sourceLabel || '官方只读',
+        }
       }
     }
     return null
@@ -566,7 +612,7 @@ export class AgentHubService {
     const running = this.state.tasks.filter(task => task.agentId === id && task.status === 'running')
     const stats = this._taskStats(id)
     const latest = this.state.tasks.find(task => task.agentId === id)
-    const probe = (id === 'codex' || id === 'claude-code') ? this.probeStates[id] || null : null
+    const probe = this.probeStates[id] || null
     const extraArgs = def.source === 'custom'
       ? (Array.isArray(config.extraArgs) ? normalizeArgsSafe(config.extraArgs) : (def.extraArgs || []))
       : (Array.isArray(config.extraArgs) ? config.extraArgs : [])

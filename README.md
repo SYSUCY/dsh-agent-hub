@@ -2,7 +2,7 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.4.0（开源准备版，MIT）。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.5.0（开源准备版，MIT）。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
 
 ## 功能总览
 
@@ -77,12 +77,23 @@
 
 ## 额度
 
-- **手动校准**（所有 Agent）：填剩余、总额、单位、重置时间与备注；是快照，不随任务自动扣减，过期后不参与推荐。
-- **Codex 官方只读**：通过本机 `codex` 的 `app-server` 协议读取官方额度窗口；未登录时显示原因并回退「额度未校准」。
-- **Claude Code 官方只读**：沿用本机 Claude Code 已登录的 OAuth 凭据（`~/.claude/.credentials.json` 或 `CLAUDE_CODE_OAUTH_TOKEN`），只读调用官方 `api.anthropic.com/api/oauth/usage`，显示 5 小时 / 7 天（含 Opus / Sonnet）剩余窗口；未登录或凭据过期时显示原因并回退「额度未校准」。凭据只在内存中用于这一次请求，不落盘、不打印、不刷新。
-- 不抓取 WorkBuddy / Trae / Qoder / ZCode / 豆包 等客户端的私有额度接口或私有签到接口；这类额度仍靠手动校准。
+优先级：手动校准 > 自动只读探测。所有自动探测都只读、失败时明确显示原因并回退「额度未校准」，不会编造数字。
 
-> 借鉴说明：本插件学习了本机 CC Switch 的发现与只读计量思路（多 Agent 清单 + 配置目录扫描 + 沿用 CLI 官方登录态查询官方 usage 接口），但**不修改**任何第三方客户端的配置/凭据，也不做 provider 切换或代理。
+| Agent | 自动额度来源 | 说明 |
+| --- | --- | --- |
+| Codex | 官方 `app-server` 的 `account/rateLimits/read` | 需 Codex CLI 已登录；显示窗口百分比与重置时间 |
+| Claude Code | 官方 `api.anthropic.com/api/oauth/usage` | 读取 `~/.claude/.credentials.json` 或 `CLAUDE_CODE_OAUTH_TOKEN`；显示 5 小时 / 7 天（含 Opus / Sonnet）窗口；凭据不落盘、不打印、不刷新 |
+| WorkBuddy | 通过 WorkBuddy 桌面端本地 WBIPC 通道的 `http.fetch`，调用官方 `/billing/meter/get-user-resource-summary`（企业号走 `/v2/billing/meter/get-enterprise-user-usage`） | 需 WorkBuddy 桌面端正在运行并已登录；复用其当前登录身份，HMAC 握手后只读查询，不读取加密 token、不调用签到/写接口；显示套餐名、剩余 / 总计积分与百分比 |
+| Qoder | 官方 `GET https://openapi.qoder.sh/sash/api/v2/me/usage` | 设置环境变量 `QODER_ACCESS_TOKEN`（可选 `QODER_OPENAPI_BASE`）时实时查询；未设置时读取 Qoder 桌面端最近一次用量响应缓存（`main.log`，会标注来源与时间，可能滞后） |
+| ZCode / 智谱 Coding Plan | 官方 `https://open.bigmodel.cn/api/monitor/usage/quota/limit` | 设置 `ZHIPUAI_API_KEY`（或 `ZHIPU_API_KEY` / `BIGMODEL_API_KEY` / `Z_AI_API_KEY`）时查询 5 小时 / 每周窗口；ZCode 桌面端凭据为系统加密，本插件不读取，无 Key 时可手动校准 |
+| Kimi CLI | 官方 `https://api.kimi.com/coding/v1/usages` | 设置 `KIMI_API_KEY`（或 `KIMI_CODE_API_KEY`）时查询 Coding Plan 窗口 |
+| 其他 | 手动校准 | Trae / 豆包 / Cursor / QClaw / Qworks 等暂无公开额度接口或未接入，手动填写 |
+
+- **手动校准**（所有 Agent）：填剩余、总额、单位、重置时间与备注；是快照，不随任务自动扣减，过期后不参与推荐；会覆盖自动探测结果。
+- **只读与隐私**：自动探测只读；凭据/令牌/本地握手 ticket 仅存在于单次进程内存中，不落盘、不写日志、不随快照返回。
+- 不抓取 WorkBuddy / Trae / Qoder / ZCode / 豆包 等客户端的私有签到或写接口。
+
+> 借鉴说明：本插件学习了本机 CC Switch 的发现与只读计量思路（多 Agent 清单 + 配置目录扫描 + 沿用官方登录态/WBIPC 查询官方 usage 接口），但**不修改**任何第三方客户端的配置/凭据，也不做 provider 切换或代理。
 
 ## DSH 对话工具
 

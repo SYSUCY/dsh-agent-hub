@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent Hub · 多 Agent 调度台",
-    "description": "自动发现本机已安装的 Agent（WorkBuddy、Trae CN、Qoder、ZCode、Codex、Claude Code、Cursor、QClaw、Qworks、豆包、Gemini CLI、Kimi CLI、GitHub Copilot CLI、OpenCode 等）与桌面快捷方式，由用户勾选常用项；读取本机 CLI 官方登录态查询只读额度（Codex / Claude Code 官方接口），其余支持手动校准；内置 5 个每日免费福利（WorkBuddy/Trae/Qoder/ZCode/豆包）与一键打开官方入口，福利与 Agent 均可自行增删修改。不自动代签、不编造余额、不保存 token。"
+    "description": "自动发现本机已安装的 14 类 Agent 与桌面快捷方式，由用户勾选常用项；只读读取官方额度：Codex、Claude Code、WorkBuddy（本地 IPC 官方积分）、Qoder（官方用量/桌面端缓存）、ZCode 智谱 Coding Plan、Kimi，其余支持手动校准；内置 5 个每日免费福利（WorkBuddy/Trae/Qoder/ZCode/豆包）与一键打开官方入口，福利与 Agent 均可自行增删修改。不自动代签、不编造余额、不保存 token。"
   }
 }

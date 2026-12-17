@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent Hub · Multi-agent workbench",
-    "description": "Discovers installed local agents (WorkBuddy, Trae CN, Qoder, ZCode, Codex, Claude Code, Cursor, QClaw, Qworks, Doubao, Gemini CLI, Kimi CLI, GitHub Copilot CLI, OpenCode and desktop shortcuts) and lets users pick the ones they use. Reads official login state already on the machine to query read-only quota (official Codex and Claude Code endpoints) with manual calibration for the rest; ships 5 daily perks (WorkBuddy/Trae/Qoder/ZCode/Doubao) with one-click opening of official claim entries, and lets users edit perks or add/remove agents. Never auto-claims, invents balances or stores tokens."
+    "description": "Discovers 14 built-in local agent types plus desktop shortcuts and lets users pick the ones they use. Read-only quota probes for Codex, Claude Code, WorkBuddy (official credits via local IPC), Qoder (official usage or desktop cache), ZCode/Zhipu Coding Plan and Kimi, with manual calibration for the rest; ships 5 daily perks (WorkBuddy/Trae/Qoder/ZCode/Doubao) with one-click opening of official claim entries, and lets users edit perks or add/remove agents. Never auto-claims, invents balances or stores tokens."
   }
 }

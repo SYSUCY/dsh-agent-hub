@@ -395,6 +395,23 @@ window.__ModuleLoader__.load({
           parts.push(h('div', { key: 'bar' }, h(Bar, { percent: quota.percent, label: t(`${agent.name} 剩余额度`, `${agent.name} remaining quota`) })))
           const meta = [t('手动校准', 'manual'), quota.resetAt ? fmtReset(quota.resetAt, zh) : null, quota.updatedAt ? fmtAge(quota.updatedAt, zh) : null].filter(Boolean).join(' · ')
           parts.push(h('div', { className: 'ah-quota-meta', key: 'meta' }, meta))
+        } else if (quota.kind === 'auto-balance') {
+          const unlimited = Boolean(quota.unlimited)
+          const unit = quota.unit || ''
+          const mainText = unlimited
+            ? t(`已用 ${num(quota.used)} ${unit}（不限量）`, `${num(quota.used)} ${unit} used (unlimited)`)
+            : t(`剩余 ${num(quota.remaining)} / ${num(quota.total)} ${unit}`, `${num(quota.remaining)} / ${num(quota.total)} ${unit} left`)
+          parts.push(h('div', { className: 'ah-quota-line', key: 'main' },
+            h('span', { className: 'ah-quota-main' }, mainText),
+            h('span', { className: 'ah-quota-side' }, unlimited || typeof quota.percent !== 'number' ? '' : `${Math.round(quota.percent)}%`)))
+          if (!unlimited) parts.push(h('div', { key: 'bar' }, h(Bar, { percent: quota.percent, label: t(`${agent.name} 剩余额度`, `${agent.name} remaining quota`) })))
+          const meta = [
+            quota.sourceLabel || t('官方只读', 'Official, read-only'),
+            quota.planName || null,
+            quota.resetAt ? fmtReset(quota.resetAt, zh) : null,
+            quota.updatedAt ? fmtAge(quota.updatedAt, zh) : null,
+          ].filter(Boolean).join(' · ')
+          parts.push(h('div', { className: 'ah-quota-meta', key: 'meta' }, meta))
         } else if (quota.kind === 'auto' && quota.windows?.length) {
           const first = quota.windows[0]
           const labelOf = item => zh ? (item.label || item.labelEn || '') : (item.labelEn || item.label || '')
