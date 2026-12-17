@@ -95,24 +95,58 @@ function capabilityReasonEn(agent, taskType, capability) {
  * { id, name, enabled, runnable, typeScores, primaryQuotaPercent, quotaKnown,
  *   quotaExhausted, runningCount, maxConcurrent, reliability, taskStats }
  */
+/**
+ * Quota factor for routing: remaining percentage, adjusted by the burn-rate
+ * pace we learned from CC Switch (an agent burning fast relative to its
+ * window gets discounted) and by an imminent reset (a window that resets
+ * within two hours is treated as recoverable). Unknown quotas stay neutral.
+ */
+export function quotaFactor(agent) {
+  const known = agent.quotaKnown === true && typeof agent.primaryQuotaPercent === 'number'
+  if (!known) return { known: false, norm: 0.45, effective: 45, pace: null, resetSoon: false }
+  let norm = clamp(agent.primaryQuotaPercent / 100)
+  const pace = agent.quota?.pace?.status || agent.quotaPace || null
+  if (pace === 'behind') norm = Math.min(1, norm + 0.05)
+  else if (pace === 'ahead') norm = Math.max(0, norm - 0.15)
+  else if (pace === 'fast') norm = Math.max(0, norm - 0.35)
+  let resetSoon = false
+  const resetAt = agent.quota?.resetAt
+  if (resetAt && norm < 0.5) {
+    const ms = new Date(resetAt).getTime() - Date.now()
+    if (ms > 0 && ms <= 2 * 60 * 60 * 1000) { norm = Math.max(norm, 0.8); resetSoon = true }
+  }
+  return { known: true, norm, effective: Math.round(norm * 100), pace, resetSoon }
+}
+
 export function routeTask(agents, input) {
   const prompt = String(input?.prompt ?? input?.task ?? '')
   const taskTypeInfo = resolveTaskType(input?.taskType, prompt)
   const taskType = taskTypeInfo.type
   const priority = normalizePriority(input?.priority)
   const weights = WEIGHTS[priority]
+  const allowQueue = input?.allowQueue === true
   const ranking = []
 
   for (const agent of agents) {
     const capability = clamp(Number(agent.typeScores?.[taskType] ?? 0.35))
-    const hasQuota = agent.quotaKnown === true && typeof agent.primaryQuotaPercent === 'number'
+    const quotaInfo = quotaFactor(agent)
+    const hasQuota = quotaInfo.known
     // Unknown quota is deliberately neutral and slightly below 50%. The UI
     // says it is uncalibrated; this is not a fabricated balance.
-    const quotaNorm = hasQuota ? clamp(agent.primaryQuotaPercent / 100) : 0.45
+    const quotaNorm = quotaInfo.norm
     const maxConcurrent = Math.max(1, Number(agent.maxConcurrent) || 1)
     const running = Math.max(0, Number(agent.runningCount) || 0)
-    const loadNorm = running < maxConcurrent ? 1 : 0
-    const reliability = clamp(Number(agent.reliability ?? 0.7))
+    // Continuous load score: idle = 1, busy = 0, partially loaded in between.
+    const loadNorm = clamp(1 - running / maxConcurrent)
+    // Reliability blends the overall success rate with history for this task
+    // type when it exists (Ci / Codex etc. may be stronger at coding than office).
+    let reliability = clamp(Number(agent.reliability ?? 0.7))
+    const byType = agent.taskStats?.byType?.[taskType]
+    const typeObserved = byType ? (Number(byType.succeeded) || 0) + (Number(byType.failed) || 0) : 0
+    if (byType && typeObserved > 0) {
+      const typeRel = clamp((Number(byType.succeeded) + 0.7 * 3) / (typeObserved + 3))
+      reliability = clamp(reliability * 0.4 + typeRel * 0.6)
+    }
 
     const weighted = {
       capability: weights.capability * capability * 100,
@@ -138,28 +172,38 @@ export function routeTask(agents, input) {
       }
     }
     if (agent.quotaExhausted) { blockedBy.push('额度已耗尽'); blockedByEn.push('quota exhausted') }
-    if (running >= maxConcurrent) { blockedBy.push('正在执行其他任务'); blockedByEn.push('another task is running') }
+    if (running >= maxConcurrent && !allowQueue) { blockedBy.push('正在执行其他任务'); blockedByEn.push('another task is running') }
 
+    const paceSuffix = quotaInfo.pace === 'ahead' ? '，消耗偏快' : quotaInfo.pace === 'fast' ? '，消耗极快' : quotaInfo.pace === 'behind' ? '，消耗宽裕' : quotaInfo.resetSoon ? '，即将重置' : ''
+    const paceSuffixEn = quotaInfo.pace === 'ahead' ? ', burning fast' : quotaInfo.pace === 'fast' ? ', burning very fast' : quotaInfo.pace === 'behind' ? ', burning slowly' : quotaInfo.resetSoon ? ', resets soon' : ''
     const reasons = [
       capabilityReason(agent, taskType, capability),
       hasQuota
-        ? (quotaNorm >= 0.5 ? `剩余额度 ${round(quotaNorm * 100)}%，比较宽裕` : `剩余额度 ${round(quotaNorm * 100)}%，需要省着用`)
+        ? `剩余额度 ${round(quotaNorm * 100)}%${quotaNorm >= 0.5 ? '，比较宽裕' : '，需要省着用'}${paceSuffix}`
         : '额度未校准，按中性值估算',
-      running > 0 ? `当前有 ${running} 个任务运行` : '当前空闲',
+      running >= maxConcurrent ? `当前有 ${running} 个任务运行，需排队` : running > 0 ? `当前有 ${running} 个任务运行` : '当前空闲',
     ]
     const quotaReasonEn = hasQuota
-      ? (quotaNorm >= 0.5 ? `${round(quotaNorm * 100)}% quota left, comfortable` : `${round(quotaNorm * 100)}% quota left, use sparingly`)
+      ? `${round(quotaNorm * 100)}% quota left${quotaNorm >= 0.5 ? ', comfortable' : ', use sparingly'}${paceSuffixEn}`
       : 'Quota not calibrated; neutral estimate'
     const reasonsEn = [
       capabilityReasonEn(agent, taskType, capability),
       quotaReasonEn,
-      running > 0 ? `${running} task(s) currently running` : 'idle now',
+      running >= maxConcurrent ? `${running} task(s) running; will queue` : running > 0 ? `${running} task(s) currently running` : 'idle now',
     ]
+    if (agent.model) {
+      reasons.push(`配置模型：${agent.model}`)
+      reasonsEn.push(`Configured model: ${agent.model}`)
+    }
     const history = agent.taskStats || { succeeded: 0, failed: 0, cancelled: 0 }
     const observed = history.succeeded + history.failed
     if (observed > 0) {
       reasons.push(`历史成功 ${history.succeeded}/${observed} 次`)
       reasonsEn.push(`${history.succeeded}/${observed} successful runs`)
+    }
+    if (typeObserved > 0) {
+      reasons.push(`该类型历史成功 ${byType.succeeded}/${typeObserved} 次`)
+      reasonsEn.push(`${byType.succeeded}/${typeObserved} successful runs for this task type`)
     }
     if (priority === 'quota' && capability < 0.5) {
       reasons.push('额度权重较高，但能力匹配一般')
@@ -178,7 +222,11 @@ export function routeTask(agents, input) {
       capability: Number(capability.toFixed(3)),
       quotaKnown: hasQuota,
       quotaPercent: hasQuota ? round(quotaNorm * 100) : null,
+      quotaRawPercent: agent.primaryQuotaPercent ?? null,
+      quotaPace: quotaInfo.pace,
       runningCount: running,
+      maxConcurrent,
+      model: agent.model || null,
       factors: {
         capability: Number(weighted.capability.toFixed(1)),
         quota: Number(weighted.quota.toFixed(1)),

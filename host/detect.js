@@ -229,21 +229,22 @@ function extraAgentId(target) {
  */
 export async function detectEnvironment(ctx, options = {}) {
   const overrides = options.overrides || {}
-  const [windowsApps, shortcuts, codexFromApp, ...resolvedCommands] = await Promise.all([
+  // Resolve every distinct CLI command once, in parallel: the catalog has 40+
+  // agents and some share or list several aliases, so resolving per-agent
+  // sequentially made first detection needlessly slow.
+  const uniqueCommands = [...new Set(AGENT_CATALOG.flatMap(agent => agent.cliCommands || []))]
+  const [windowsApps, shortcuts, codexFromApp, ...commandResults] = await Promise.all([
     discoverWindowsApps(),
     discoverShortcuts(),
     discoverCodexExecutable(),
-    ...AGENT_CATALOG.map(async agent => {
-      for (const command of agent.cliCommands || []) {
-        const resolved = await resolveOnPath(ctx, command)
-        if (resolved) return { id: agent.id, path: resolved }
-      }
-      return { id: agent.id, path: '' }
-    }),
+    ...uniqueCommands.map(async command => ({ command, path: await resolveOnPath(ctx, command) })),
   ])
+  const resolvedByCommand = Object.fromEntries(commandResults.map(item => [item.command, item.path]))
   const executables = {}
   const errors = {}
-  for (const item of resolvedCommands) executables[item.id] = item.path
+  for (const agent of AGENT_CATALOG) {
+    executables[agent.id] = (agent.cliCommands || []).map(command => resolvedByCommand[command]).find(Boolean) || ''
+  }
   if (!executables.codex && codexFromApp) executables.codex = codexFromApp
 
   const apps = {}

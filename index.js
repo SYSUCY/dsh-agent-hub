@@ -48,7 +48,7 @@ function registerTools(ctx, service) {
   const definitions = [
     makeTool({
       name: 'agent_hub_status',
-      description: '查看本机 Agent 的发现与勾选情况、已启用 Agent 的连接状态、额度（手动校准或官方只读，含消耗节奏 pace 与趋势 trend）、额度预警 alerts（不足 15% 或已耗尽）、今日/近 7 天本地用量 usage、最近任务执行情况与每日免费福利。只读，不会启动或取消任务。未勾选的已安装 Agent 会列在 unselectedAgents 中。',
+      description: '查看本机 Agent 的发现与勾选情况、已启用 Agent 的连接状态、额度（手动校准或官方只读，含消耗节奏 pace 与趋势 trend）、额度预警 alerts（不足 15% 或已耗尽）、今日/近 7 天本地用量 usage、任务队列/依赖/自动改派进展与每日免费福利。只读，不会启动或取消任务。未勾选的已安装 Agent 会列在 unselectedAgents 中。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -105,13 +105,44 @@ function registerTools(ctx, service) {
           task: { type: 'string', description: '要做的事情的完整描述。' },
           taskType: { type: 'string', enum: ['auto', 'coding', 'office', 'research', 'writing', 'general'], description: '可显式指定任务类型；默认 auto 按关键词判断。' },
           priority: { type: 'string', enum: ['balanced', 'quality', 'quota'], description: 'balanced=均衡，quality=质量优先，quota=省额度优先。' },
+          verbose: { type: 'boolean', description: '默认只返回前 5 名摘要；true 返回全部 Agent 与完整理由。' },
         },
       },
-      run: async (args, exec) => service.route(sessionIdOf(exec), { prompt: args.task, taskType: args.taskType, priority: args.priority }),
+      run: async (args, exec) => {
+        const result = await service.route(sessionIdOf(exec), { prompt: args.task, taskType: args.taskType, priority: args.priority })
+        const verbose = args.verbose === true
+        const limit = verbose ? result.ranking.length : Math.min(5, result.ranking.length)
+        return {
+          taskType: result.taskType,
+          taskTypeLabel: result.taskTypeLabel,
+          taskTypeInferred: result.taskTypeInferred,
+          priority: result.priority,
+          recommendedId: result.recommendedId,
+          fallbackChain: result.ranking.filter(item => item.eligible).slice(1, 4).map(item => item.agentId),
+          eligibleCount: result.eligibleCount,
+          ranking: result.ranking.slice(0, limit).map(item => ({
+            agentId: item.agentId,
+            agentName: item.agentName,
+            score: item.score,
+            eligible: item.eligible,
+            blockedBy: item.blockedBy,
+            reasons: verbose ? item.reasons : item.reasons.slice(0, 4),
+            capability: item.capability,
+            quotaPercent: item.quotaPercent,
+            quotaPace: item.quotaPace,
+            runningCount: item.runningCount,
+            model: item.model,
+            recommended: item.recommended,
+          })),
+          tip: result.tip,
+          reasonNoEligible: result.reasonNoEligible,
+          defaultCwd: result.defaultCwd,
+        }
+      },
     }),
     makeTool({
       name: 'agent_hub_dispatch',
-      description: '把任务派发给一个已连接的本机 Agent CLI 并立即执行。省略 agentId 时使用 DSH 推荐且当前可执行的 Agent；显式 agentId 时尊重用户选择。默认只读模式，只有 mode="workspace-write" 才允许修改工作区文件。外部 Agent 运行在 DSH 沙箱之外，请确认任务范围。',
+      description: '把任务派发给一个已连接的本机 Agent CLI。省略 agentId 时使用 DSH 推荐且当前可执行的 Agent；显式 agentId 时尊重用户选择。默认只读模式；可写任务默认在独立的 git worktree 分支中执行（不弄脏当前工作区）。Agent 忙碌时默认排队（queue），失败/超时时默认按备选顺序自动改派（fallback）；可用 dependsOn 指定前置任务。外部 Agent 运行在 DSH 沙箱之外，请确认任务范围。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -124,6 +155,11 @@ function registerTools(ctx, service) {
           mode: { type: 'string', enum: ['read-only', 'workspace-write'], description: '默认 read-only。' },
           cwd: { type: 'string', description: '工作目录；省略时使用当前 DSH 会话工作区。' },
           agentId: { type: 'string', description: '可选的 Agent id；查询 agent_hub_status 可获得。省略则由 DSH 推荐。' },
+          queue: { type: 'boolean', description: 'Agent 忙碌或依赖未完成时是否排队（默认 true）；false 则忙碌时报错。' },
+          fallback: { type: 'boolean', description: '失败/超时时是否自动改派给次优 Agent（默认 true）；false 则直接失败。' },
+          isolate: { type: 'string', enum: ['auto', 'worktree', 'none'], description: 'auto（默认）：可写任务在独立 git worktree 中执行，只读任务原地执行；worktree：总是隔离；none：不隔离。' },
+          dependsOn: { type: 'array', items: { type: 'string' }, description: '前置任务 id 列表；全部成功后才启动。' },
+          timeoutSeconds: { type: 'number', description: '可选的任务超时秒数（默认 900，最大 21600）。' },
         },
       },
       run: async (args, exec) => {
@@ -135,6 +171,11 @@ function registerTools(ctx, service) {
           mode: args.mode,
           cwd: args.cwd,
           agentId: args.agentId,
+          queue: args.queue,
+          fallback: args.fallback,
+          isolate: args.isolate,
+          dependsOn: args.dependsOn,
+          timeoutMs: Number(args.timeoutSeconds) > 0 ? Number(args.timeoutSeconds) * 1000 : undefined,
         })
         const task = result.snapshot.tasks.find(item => item.id === result.taskId)
         return {
@@ -224,6 +265,148 @@ function registerTools(ctx, service) {
           today: snapshot.today,
           note: 'claimed 仅表示本插件里的本地勾选，不代表已读取官方签到状态；本插件不代签。openedAt 表示本插件曾在今天打开过官方领取入口。',
         }
+      },
+    }),
+    makeTool({
+      name: 'agent_hub_plan',
+      description: '把一个较大的目标拆成多个任务（最多 12 个）并按依赖关系（DAG）排队执行，类似 Orca 的 orchestration：每个任务可指定 Prompt、标题、Agent（省略则按当前能力/额度/负载自动分配，并尽量把并行任务分散到不同 Agent）、mode 与 dependsOn 前置 key。任务自动排队、可写任务默认使用独立 git worktree；前置任务失败会把下游标记为 blocked。返回 planId 与每个任务的分配结果。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['tasks'],
+        properties: {
+          goal: { type: 'string', description: '可选的整体目标描述。' },
+          defaults: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              mode: { type: 'string', enum: ['read-only', 'workspace-write'] },
+              priority: { type: 'string', enum: ['balanced', 'quality', 'quota'] },
+              taskType: { type: 'string', enum: ['auto', 'coding', 'office', 'research', 'writing', 'general'] },
+              isolate: { type: 'string', enum: ['auto', 'worktree', 'none'] },
+              cwd: { type: 'string' },
+              fallback: { type: 'boolean' },
+              timeoutSeconds: { type: 'number' },
+            },
+          },
+          tasks: {
+            type: 'array',
+            description: '任务列表；后面的任务可用 dependsOn: ["t1"] 依赖前面的 key。',
+            items: {
+              type: 'object', additionalProperties: false, required: ['prompt'],
+              properties: {
+                key: { type: 'string', description: '可选的任务 key（默认 t1、t2…），供 dependsOn 引用。' },
+                title: { type: 'string' },
+                prompt: { type: 'string', description: '完整任务说明（要自包含，子任务之间不会共享对话）。' },
+                agentId: { type: 'string', description: '可选；省略则自动分配。' },
+                taskType: { type: 'string', enum: ['auto', 'coding', 'office', 'research', 'writing', 'general'] },
+                priority: { type: 'string', enum: ['balanced', 'quality', 'quota'] },
+                mode: { type: 'string', enum: ['read-only', 'workspace-write'] },
+                cwd: { type: 'string' },
+                dependsOn: { type: 'array', items: { type: 'string' }, description: '前置任务的 key 列表（必须排在本任务之前）。' },
+                fallback: { type: 'boolean' },
+                isolate: { type: 'string', enum: ['auto', 'worktree', 'none'] },
+                timeoutSeconds: { type: 'number' },
+              },
+            },
+          },
+        },
+      },
+      run: async (args, exec) => {
+        const payload = { ...args, tasks: (args.tasks || []).map(item => ({
+          ...item,
+          timeoutMs: Number(item.timeoutSeconds) > 0 ? Number(item.timeoutSeconds) * 1000 : undefined,
+        })) }
+        if (payload.defaults && Number(payload.defaults.timeoutSeconds) > 0) {
+          payload.defaults = { ...payload.defaults, timeoutMs: Number(payload.defaults.timeoutSeconds) * 1000 }
+        }
+        const result = await service.createPlan(sessionIdOf(exec), payload)
+        return {
+          planId: result.planId,
+          goal: result.goal,
+          tasks: result.tasks,
+          next: '用 agent_hub_status 查看各任务进度；失败任务可用 agent_hub_retry 重试，已结束任务可用 agent_hub_followup 追问。',
+        }
+      },
+    }),
+    makeTool({
+      name: 'agent_hub_followup',
+      description: '承接一个已结束的任务，把追问/评审意见/下一步要求发给同一个 Agent（沿用它的工作目录和隔离工作区；只读任务沿用原模式）。会自动把上一轮结论摘要作为上下文注入，不需要重复粘贴。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['taskId', 'prompt'],
+        properties: {
+          taskId: { type: 'string', description: '要承接的任务 id。' },
+          prompt: { type: 'string', description: '继续追问、反馈或下一步要求。' },
+          mode: { type: 'string', enum: ['read-only', 'workspace-write'] },
+        },
+      },
+      run: async (args, exec) => {
+        const result = await service.followUpTask(sessionIdOf(exec), args)
+        return { parentTaskId: result.parentTaskId, taskId: result.taskId, agentId: result.agentId, status: result.status, started: result.started, queued: result.queued }
+      },
+    }),
+    makeTool({
+      name: 'agent_hub_retry',
+      description: '重试一个失败、取消或被阻塞的任务；可指定改用另一个 Agent。会保留已有的隔离工作区（若已被清理则重新创建），并重新加入队列。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['taskId'],
+        properties: {
+          taskId: { type: 'string' },
+          agentId: { type: 'string', description: '可选：改用指定 Agent。' },
+        },
+      },
+      run: async (args, exec) => {
+        const result = await service.retryTask(sessionIdOf(exec), args)
+        return { taskId: result.taskId, status: result.status, agentId: result.task?.agentId || null, task: result.task }
+      },
+    }),
+    makeTool({
+      name: 'agent_hub_worktree',
+      description: '查看或清理某个任务的隔离 git worktree 工作区。action="diff" 查看未提交改动摘要与文件列表；action="remove" 移除工作区（默认拒绝有未提交改动，需 force=true 强制丢弃；分支会保留便于之后合并或审查）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['taskId', 'action'],
+        properties: {
+          taskId: { type: 'string' },
+          action: { type: 'string', enum: ['diff', 'status', 'remove'] },
+          force: { type: 'boolean', description: 'action="remove" 时强制丢弃未提交改动。' },
+        },
+      },
+      run: async (args, exec) => {
+        const result = await service.worktreeAction(sessionIdOf(exec), { taskId: args.taskId, action: args.action, force: args.force === true })
+        if (result.snapshot) {
+          const task = result.snapshot.tasks.find(item => item.id === args.taskId)
+          return { taskId: result.taskId, branch: result.branch, removed: result.removed === true, worktree: task?.worktree || null }
+        }
+        return result
+      },
+    }),
+    makeTool({
+      name: 'agent_hub_save_agent_profile',
+      description: '仅在用户要求调整某个 Agent 的调度档案时调用：模型名备注、常驻调度说明（会注入该 Agent 的每次任务）、并发数（1-4）、各任务类型能力分（0-100 或 0-1）。修改后会影响路由排序与派发。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['agentId'],
+        properties: {
+          agentId: { type: 'string' },
+          model: { type: 'string', description: '备注用模型名（不改变 CLI 实际模型）。' },
+          notes: { type: 'string', description: '常驻调度说明，会作为上下文注入该 Agent 的任务。' },
+          maxConcurrent: { type: 'number', description: '并发任务数 1-4。' },
+          typeScores: { type: 'object', additionalProperties: true, description: '例如 {coding: 95, office: 40}，缺省项沿用默认。' },
+          reset: { type: 'boolean', description: 'true 时恢复默认调度档案。' },
+        },
+      },
+      run: async (args, exec) => {
+        const result = args.reset === true
+          ? await service.resetAgentProfile(sessionIdOf(exec), { agentId: args.agentId })
+          : await service.saveAgentProfile(sessionIdOf(exec), { agentId: args.agentId, profile: { model: args.model, notes: args.notes, maxConcurrent: args.maxConcurrent, typeScores: args.typeScores } })
+        const agent = result.snapshot.agents.find(item => item.id === args.agentId)
+        return { agentId: args.agentId, model: agent?.model || '', maxConcurrent: agent?.maxConcurrent ?? 1, typeScores: agent?.typeScores || null, notes: agent?.dispatchNotes || '' }
       },
     }),
   ]
@@ -339,6 +522,24 @@ function registerRoutes(ctx, service) {
               break
             case 'openAgentApp':
               result = await service.openAgentApp(sessionId, payload)
+              break
+            case 'saveAgentProfile':
+              result = await service.saveAgentProfile(sessionId, payload)
+              break
+            case 'resetAgentProfile':
+              result = await service.resetAgentProfile(sessionId, payload)
+              break
+            case 'retryTask':
+              result = await service.retryTask(sessionId, payload)
+              break
+            case 'followUpTask':
+              result = await service.followUpTask(sessionId, payload)
+              break
+            case 'createPlan':
+              result = await service.createPlan(sessionId, payload)
+              break
+            case 'worktreeAction':
+              result = await service.worktreeAction(sessionId, payload)
               break
             default:
               throw new UserError(`未知操作：${action}`)

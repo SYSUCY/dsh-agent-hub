@@ -2,7 +2,7 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.6.1（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.7.0（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
 
 <p align="center">
   <img src="docs/preview-overview.png" width="360" alt="总览：额度节奏、提醒与趋势" />
@@ -22,8 +22,10 @@
 - **额度变化趋势与预估耗尽**：每次自动探测会在本机记一条额度采样（最多 96 条、最多 7 天），据此显示「近 1 小时消耗 X，按此速度约 N 小时后用尽」；遇到额度重置会自动以重置后的值为基准。
 - **额度提醒**：已勾选 Agent 额度 ≤ 15% 或已耗尽时，总览页顶部出现提醒条，页头摘要与 `agent_hub_status` 也会带 alerts，避免派发到没额度的 Agent。
 - **本地用量统计**：新增「用量」页签，只读聚合本机各 Agent 自己写入的会话日志（Claude Code / Codex / WorkBuddy / Qoder / DeepSeek Harness），展示今日与近 7 天 Token（输入/输出/缓存读）、请求次数，以及 WorkBuddy 积分、Qoder credits 消耗；另有 `agent_hub_usage` 工具。
-- **任务路由与派发**：四因子确定性评分（能力匹配、已知额度比例、当前负载、历史成功率），未知额度按中性值处理，不编造余额；支持只读/可写模式、超时与取消。
-- **DSH 对话工具**：`agent_hub_status`、`agent_hub_usage`、`agent_hub_route`、`agent_hub_dispatch`、`agent_hub_cancel`、`agent_hub_set_quota`、`agent_hub_benefits`、`agent_hub_select_agents`。
+- **任务路由与派发（借鉴 Orca 的任务编排模型）**：四因子确定性评分（能力匹配、额度含消耗节奏与重置时间、连续负载、按任务类型细分的成功率），未知额度按中性值处理；支持只读/可写模式、每任务超时与取消。每个 Agent 有可编辑的**调度档案**（模型备注、并发数 1–4、能力分、常驻说明自动注入任务）。
+- **像 Orca 一样编排**：任务先入队再调度——Agent 忙碌自动排队、支持 `dependsOn` 前置依赖的 **DAG 计划**（`agent_hub_plan`，最多 12 个任务，失败前置会把下游标记为 blocked）、失败/超时自动改派给备选 Agent（最多 3 次尝试，记录每次尝试）、可写任务默认在**独立 git worktree 分支**中执行并可查看改动/清理、任务结束可「继续追问」同一 Agent（注入上一轮结论摘要，沿用工作区）。
+- **42 个内置 Agent**：除上述外还检测 Aider、Goose、Amp、Kilo、Kiro、Crush、Auggie、Cline、Continue、Droid、Devin、Reasonix、Command Code、Codebuff、Freebuff、Autohand、Mistral Vibe、MiMo Code、Rovo Dev、DeepSeek Harness 等 CLI（命令名对齐 Orca 的检测清单）。
+- **DSH 对话工具**：`agent_hub_status`、`agent_hub_usage`、`agent_hub_route`、`agent_hub_dispatch`、`agent_hub_plan`、`agent_hub_followup`、`agent_hub_retry`、`agent_hub_worktree`、`agent_hub_cancel`、`agent_hub_set_quota`、`agent_hub_save_agent_profile`、`agent_hub_benefits`、`agent_hub_select_agents`。
 
 ## 入口
 
@@ -33,7 +35,7 @@
 
 ## Agent 发现与勾选
 
-### 内置目录（22 个）
+### 内置目录（42 个）
 
 | Agent | 桌面端探测 | 无头派发 | 每日福利 |
 | --- | --- | --- | --- |
@@ -62,6 +64,7 @@
 
 - **桌面端 ≠ 可派发**：只有内置了无头 CLI 适配器的 Agent（Codex、Claude Code、WorkBuddy、Qoder、自定义 CLI）才会进入自动推荐；其余显示「仅桌面端」或「待连接 CLI」，仍可在「Agent 管理」里勾选、打开应用和手动校准额度。
 - **桌面发现**：不在目录里的 AI 桌面快捷方式会以 `extra-xxxx` 形式出现，仅支持打开应用；若它有 CLI，请用「添加自定义 CLI Agent」接入。
+- **Orca 同款检测命令别名**：`traecli`（Trae）、`cursor-agent`（Cursor）、`qodercli/qoderclicn/qodercn`、`agy`（Antigravity）、`mcode`（MiniMax）、`kimi-code`、`opencode2`、`dsh-tui/dst`（DeepSeek Harness）等均已纳入探测；42 个内置条目中 5 个有内置无头适配器（Codex、Claude Code、WorkBuddy CLI、Qoder CLI，以及需自填启动参数的 Trae），其余为「待适配 CLI」，可在「Agent 管理」勾选并打开应用，或用自定义 CLI 接入派发。
 - **配置目录痕迹**：即使 CLI 不在 PATH，只要本机存在对应配置目录（如 `~/.claude`、`~/.codex`、`~/.gemini`、`~/.qoder`、`~/.zcode`、`~/.workbuddy`、`~/.codebuddy`、`~/.cursor`、`~/.copilot`、`~/.kimi`、`~/.opencode`、`~/.trae`、`~/.grok`、`~/.pi`、`~/.openclaw`、`~/.qwen`、`~/.minimax`、`~/.hermes`、`~/.omp` 等）也会被识别为已安装候选，再由你决定是否勾选。
 - 探测失败或没有发现某 Agent 时，可点「重新扫描」；插件也会每 45 秒重新探测。
 
@@ -83,10 +86,23 @@
 - 顶部「添加自定义每日福利」可给任何已勾选、尚无福利的 Agent 手工登记一条（例如某桌面 Agent 的签到活动），之后与内置福利一样支持一键打开入口、本地标记和删除。
 - 自定义内容保存在 `state.json` 的 `benefitConfig` 中，只影响本机。
 
+## 任务编排（借鉴 Orca）
+
+- **任务 / 尝试（Attempt）模型**：任务是一个可排队的记录，每次实际执行追加一条 attempt（Agent、起止时间、状态、错误）；失败后任务回到队列等待改派或重试，历史保留在任务卡里。
+- **队列与并发**：每个 Agent 的并发数来自调度档案（默认 1，可设 1–4）。超过并发时任务保持 `queued` 并标注 `agent-busy`；Agent 完成后自动启动下一个队首任务。取消排队中的任务不会影响正在运行的任务。
+- **依赖 DAG**：`agent_hub_plan` 创建带 `dependsOn` 的任务组；前置全部成功后才启动，任一前置失败/取消/阻塞则下游变为 `blocked` 并写明原因。
+- **失败自动改派**：失败或超时且未到 `maxAttempts`（默认 3）时，按创建时的备选顺序（路由排名的后续可执行 Agent）逐个改派；备选不足时按当前可用情况重新路由。可在派发时用 `fallback=false` 关闭。每次改派都会写入事件流与尝试记录。
+- **隔离 git worktree**：`isolate=auto`（默认）时，可写任务会在 `<DSH_HOME>/agent-hub/worktrees/<repo>-<taskId>` 创建分支 `agent-hub/<taskId>` 的 worktree 再执行，基础仓库不被直接改动；只读任务原地执行。只读任务结束后会对比运行前后的 `git status`，同样报告改动文件。任务结果包含改动/新增文件清单、`git status` 与 `diff --stat`；任务卡可查看工作区 diff、清理工作区（有未提交改动需强制，分支保留）。
+- **继续追问（Follow-up）**：对已结束的任务点「继续追问」或调用 `agent_hub_followup`，会沿用同一个 Agent 与工作区，并把上一轮结论摘要注入提示词；所有适配器均可用，不依赖 CLI 的 resume 能力。
+- **常驻调度说明**：类似 Orca Bot 的 `SOUL.md`/`MEMORY.md`，每个 Agent 可写一段常驻说明，派发时作为上下文注入提示词开头；模型备注仅用于展示与推荐理由，不会改变 CLI 参数。
+
+> 说明：Orca 还提供交互式终端注入、worktree 实时状态评论、决策门（ask/reply）和跨机调度；本插件运行在 DSH 内部，没有终端面板与远程主机概念，因此只借鉴了与其场景匹配的任务/尝试/队列/DAG/改派/worktree/追问模型。
+
 ## 任务路由与派发
 
 - 填任务说明，选任务类型（自动/编程/办公/调研/写作/通用）与策略（均衡/质量优先/省额度优先）。
 - 「帮我选」给出前 3 名、权重与分项得分；未手动指定时自动派发采用最推荐且可执行的 Agent。
+- 路由细节：额度因子会把消耗节奏（偏快 −0.15、极快 −0.35、宽裕 +0.05）与 2 小时内即将重置纳入计算；负载按 running / maxConcurrent 连续计分；历史成功率会与该任务类型的历史按 40/60 加权；`agent_hub_route` 默认只返回前 5 名摘要和备选顺序（`verbose=true` 返回完整列表）。
 - 权重：
   - 均衡：能力 0.50 / 额度 0.20 / 负载 0.15 / 历史 0.15
   - 质量优先：0.65 / 0.08 / 0.12 / 0.15
@@ -139,7 +155,12 @@
 | `agent_hub_status` | 查看已勾选 Agent 的状态、额度（含节奏 pace / 趋势 trend）、额度提醒 alerts、今日/近 7 天用量 usage、福利、任务，以及未勾选的已安装 Agent |
 | `agent_hub_usage` | 读取本机会话日志，返回今日与近 7 天各 Agent 的 Token、请求数、积分 / credits 消耗 |
 | `agent_hub_route` | 只推荐不执行：返回排序、得分与理由 |
-| `agent_hub_dispatch` | 派发给推荐或指定 Agent（默认只读） |
+| `agent_hub_dispatch` | 派发给推荐或指定 Agent；参数支持 `queue`（默认排队）、`fallback`（默认失败自动改派）、`isolate`（auto/worktree/none）、`dependsOn`、`timeoutSeconds` |
+| `agent_hub_plan` | 一次创建最多 12 个任务组成的 DAG（`dependsOn` 引用前置 key），自动分配并分散到不同 Agent，返回 planId 与分配结果 |
+| `agent_hub_followup` | 承接已结束任务，把追问/评审意见发给同一 Agent（自动注入上一轮结论摘要，复用工作区） |
+| `agent_hub_retry` | 重试失败/取消/被阻塞任务，可改用其他 Agent，复用已有隔离工作区 |
+| `agent_hub_worktree` | 查看任务隔离工作区的 diff/status，或 remove（有未提交改动需 force；分支保留） |
+| `agent_hub_save_agent_profile` | 保存 Agent 调度档案（模型备注、并发 1–4、能力分、常驻说明） |
 | `agent_hub_cancel` | 取消插件派发的运行中任务 |
 | `agent_hub_set_quota` | 在用户给出真实数字时保存手动额度 |
 | `agent_hub_benefits` | 查看福利；`action="open"` 打开指定或全部未领取的官方入口 |

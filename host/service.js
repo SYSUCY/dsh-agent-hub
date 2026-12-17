@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { spawn as spawnDetached } from 'node:child_process'
+import { spawn as spawnDetached, spawnSync } from 'node:child_process'
 import {
   AGENT_CATALOG, AGENT_BY_ID, CUSTOM_PROFILES, DISCOVERED_TYPE_SCORES,
   MODES, PRIORITIES, TASK_TYPES, TYPE_LABELS,
@@ -74,6 +74,7 @@ function defaultState() {
     selection: { configured: false, selectedIds: [], knownIds: [] },
     customAgents: [],
     quotaHistory: {},
+    agentProfiles: {},
   }
 }
 
@@ -131,6 +132,26 @@ function normalizeState(raw) {
       if (samples.length) quotaHistory[agentId] = samples
     }
   }
+  const agentProfiles = {}
+  if (raw.agentProfiles && typeof raw.agentProfiles === 'object') {
+    for (const [agentId, profile] of Object.entries(raw.agentProfiles)) {
+      if (!profile || typeof profile !== 'object') continue
+      const entry = {}
+      if (typeof profile.model === 'string' && profile.model.trim()) entry.model = clip(profile.model.trim(), 60)
+      if (typeof profile.notes === 'string' && profile.notes.trim()) entry.notes = clip(profile.notes.trim(), 1000)
+      const mc = Number(profile.maxConcurrent)
+      if (Number.isInteger(mc) && mc >= 1 && mc <= 4) entry.maxConcurrent = mc
+      if (profile.typeScores && typeof profile.typeScores === 'object') {
+        const scores = {}
+        for (const type of TASK_TYPES) {
+          const value = Number(profile.typeScores[type])
+          if (Number.isFinite(value)) scores[type] = Math.max(0, Math.min(1, value))
+        }
+        if (Object.keys(scores).length) entry.typeScores = scores
+      }
+      if (Object.keys(entry).length) agentProfiles[agentId] = entry
+    }
+  }
   return {
     ...base,
     version: 2,
@@ -148,6 +169,7 @@ function normalizeState(raw) {
     },
     customAgents,
     quotaHistory,
+    agentProfiles,
   }
 }
 
@@ -199,6 +221,26 @@ function summarizeTask(task) {
     usage: task.usage?.reported ? task.usage : { reported: false },
     routing: task.routing ?? null,
     promptPreview: clip(task.prompt ?? '', 240),
+    planId: task.planId ?? null,
+    planKey: task.planKey ?? null,
+    parentTaskId: task.parentTaskId ?? null,
+    dependsOn: Array.isArray(task.dependsOn) ? task.dependsOn : [],
+    queueReason: task.queueReason ?? null,
+    waitingFor: task.waitingFor ?? null,
+    fallbackNeeded: task.fallbackNeeded === true,
+    fallbackReason: task.fallbackReason ?? null,
+    autoFallback: task.autoFallback !== false,
+    maxAttempts: Number(task.maxAttempts) || 3,
+    isolate: task.isolate || 'auto',
+    attempts: Array.isArray(task.attempts) ? task.attempts.slice(-6) : [],
+    attemptCount: Array.isArray(task.attempts) ? task.attempts.length : 0,
+    worktree: task.worktree ? { branch: task.worktree.branch, path: task.worktree.path, removed: Boolean(task.worktree.removed) } : null,
+    result: task.result ? {
+      filesModified: Array.isArray(task.result.filesModified) ? task.result.filesModified.slice(0, 30) : [],
+      filesModifiedCount: Number(task.result.filesModifiedCount) || 0,
+      diffStat: task.result.diffStat || '',
+      gitStatus: task.result.gitStatus || '',
+    } : null,
   }
 }
 
@@ -466,9 +508,22 @@ export class AgentHubService {
   }
 
   _taskStats(agentId) {
-    const stats = { succeeded: 0, failed: 0, cancelled: 0, total: 0, reliability: 0.7 }
+    const stats = { succeeded: 0, failed: 0, cancelled: 0, total: 0, reliability: 0.7, byType: {}, avgDurationMs: null }
+    let durationSum = 0
+    let durationCount = 0
     for (const task of this.state.tasks) {
       if (task.agentId !== agentId) continue
+      const type = task.taskType || 'general'
+      if (task.status === 'succeeded' || task.status === 'failed') {
+        const bucket = stats.byType[type] || { succeeded: 0, failed: 0 }
+        if (task.status === 'succeeded') bucket.succeeded++
+        else bucket.failed++
+        stats.byType[type] = bucket
+        if (task.startedAt && task.endedAt && task.endedAt >= task.startedAt) {
+          durationSum += task.endedAt - task.startedAt
+          durationCount++
+        }
+      }
       if (task.status === 'succeeded') stats.succeeded++
       else if (task.status === 'failed') stats.failed++
       else if (task.status === 'cancelled') stats.cancelled++
@@ -476,6 +531,7 @@ export class AgentHubService {
     stats.total = stats.succeeded + stats.failed + stats.cancelled
     // A small neutral prior avoids treating "no history" as perfect or broken.
     stats.reliability = Math.max(0, Math.min(1, (stats.succeeded + 0.7 * 3) / (stats.succeeded + stats.failed + 3)))
+    stats.avgDurationMs = durationCount ? Math.round(durationSum / durationCount) : null
     return stats
   }
 
@@ -687,6 +743,8 @@ export class AgentHubService {
   _agentDto(def, detection) {
     const id = def.id
     const config = this.state.config[id] || {}
+    const agentProfile = this.state.agentProfiles[id] || {}
+    const typeScores = { ...(def.typeScores || {}), ...(agentProfile.typeScores || {}) }
     const executable = this._executableFor(def, detection, config)
     const app = this._appFor(def, detection)
     const enabled = config.enabled !== false
@@ -721,8 +779,8 @@ export class AgentHubService {
       vendorEn: def.vendorEn || def.vendor || '',
       glyph: def.glyph,
       accent: def.accent,
-      typeScores: def.typeScores,
-      strengths: Object.entries(def.typeScores)
+      typeScores,
+      strengths: Object.entries(typeScores)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 3)
         .map(([type]) => type),
@@ -760,7 +818,10 @@ export class AgentHubService {
       quotaProbe: probe,
       runningCount: running.length,
       runningTaskIds: running.map(task => task.id),
-      maxConcurrent: Math.max(1, Number(config.maxConcurrent) || 1),
+      maxConcurrent: Math.max(1, Math.min(4, Number(agentProfile.maxConcurrent || config.maxConcurrent) || 1)),
+      model: agentProfile.model || '',
+      dispatchNotes: agentProfile.notes || '',
+      profileCustomized: Boolean(Object.keys(agentProfile).length),
       taskStats: stats,
       reliability: stats.reliability,
       lastTask: latest ? {
@@ -851,6 +912,7 @@ export class AgentHubService {
     const tasks = this.state.tasks.slice(0, 60).map(summarizeTask)
     const benefits = this._buildBenefits(agents)
     const running = tasks.filter(task => task.status === 'running').length
+    const queued = tasks.filter(task => task.status === 'queued').length
     const quotaGroups = {}
     const alerts = []
     for (const agent of agents) {
@@ -901,6 +963,7 @@ export class AgentHubService {
         newAgents: allAgents.filter(agent => agent.isNew).length,
         dailyBenefitAgents: allAgents.filter(agent => agent.benefit && agent.installed).length,
         runningTasks: running,
+        queuedTasks: queued,
         calibratedAgents: agents.filter(agent => agent.quotaKnown).length,
         lowQuotaAgents: agents.filter(agent => agent.quotaKnown && !agent.quotaExhausted && agent.primaryQuotaPercent <= 15).length,
         exhaustedAgents: agents.filter(agent => agent.quotaExhausted).length,
@@ -945,6 +1008,327 @@ export class AgentHubService {
     return resolved
   }
 
+  _normalizeIsolate(value, mode) {
+    if (value === true) return 'worktree'
+    if (value === false || value === 'none' || value === 'off') return 'none'
+    if (value === 'worktree' || value === 'auto') return value
+    return 'auto'
+  }
+
+  _buildTaskRecord(fields) {
+    const t = now()
+    return {
+      id: fields.id || `task-${randomUUID().slice(0, 8)}`,
+      title: fields.title,
+      prompt: fields.prompt,
+      taskType: fields.taskType,
+      taskTypeInferred: Boolean(fields.taskTypeInferred),
+      priority: fields.priority,
+      mode: fields.mode,
+      cwd: fields.cwd,
+      baseCwd: fields.baseCwd || fields.cwd,
+      agentId: fields.agentId,
+      agentName: fields.agentName,
+      status: 'queued',
+      createdAt: t,
+      startedAt: null,
+      endedAt: null,
+      exitCode: null,
+      error: null,
+      summary: '',
+      lastActivity: fields.initialActivity || '等待启动',
+      lastActivityAt: t,
+      events: [{ time: t, type: 'start', text: fields.initialActivity || `准备交给 ${fields.agentName}` }],
+      usage: { reported: false },
+      routing: fields.routing || null,
+      dependsOn: Array.isArray(fields.dependsOn) ? fields.dependsOn : [],
+      parentTaskId: fields.parentTaskId || null,
+      planId: fields.planId || null,
+      planKey: fields.planKey || null,
+      attempts: [],
+      maxAttempts: Math.max(1, Math.min(4, Number(fields.maxAttempts) || 3)),
+      autoFallback: fields.autoFallback !== false,
+      fallbackChain: Array.isArray(fields.fallbackChain) ? fields.fallbackChain : [],
+      fallbackNeeded: false,
+      fallbackReason: null,
+      excludedAgents: [],
+      queueReason: null,
+      waitingFor: null,
+      isolate: fields.isolate || 'auto',
+      timeoutMs: Math.max(0, Number(fields.timeoutMs) || 0),
+      worktree: fields.worktree || null,
+      result: null,
+    }
+  }
+
+  _promptForTask(task, agent) {
+    const parts = []
+    if (agent.dispatchNotes) {
+      parts.push(`[Agent Hub 调度说明 · ${agent.name}]\n${agent.dispatchNotes}\n[/调度说明]`)
+    }
+    if (task.parentTaskId) {
+      const parent = this.state.tasks.find(item => item.id === task.parentTaskId)
+      if (parent) {
+        parts.push(`[承接上一任务 · ${parent.title}]\n上一轮结论：\n${clip(parent.summary || parent.error || '（无摘要）', 1500)}\n请在此基础上继续完成下面的新要求，不要重复已完成的工作。`)
+      }
+    }
+    parts.push(task.prompt)
+    return parts.join('\n\n')
+  }
+
+  _resolveDependencies(ids) {
+    const list = Array.isArray(ids) ? ids : []
+    const out = []
+    for (const id of list) {
+      if (typeof id !== 'string' || !id.trim()) continue
+      const dep = this.state.tasks.find(task => task.id === id.trim())
+      if (!dep) throw new UserError(`依赖的任务不存在：${id}`)
+      out.push(dep.id)
+    }
+    return [...new Set(out)]
+  }
+
+  _git(cwd, args) {
+    try {
+      const result = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 20000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 })
+      return {
+        ok: result.status === 0,
+        status: result.status,
+        stdout: String(result.stdout || ''),
+        stderr: String(result.stderr || ''),
+        error: result.error ? String(result.error.message || result.error) : '',
+      }
+    } catch (error) {
+      return { ok: false, status: null, stdout: '', stderr: '', error: String(error.message ?? error) }
+    }
+  }
+
+  _gitSnapshot(cwd) {
+    const inside = this._git(cwd, ['rev-parse', '--show-toplevel'])
+    if (!inside.ok) return null
+    const status = this._git(cwd, ['status', '--porcelain'])
+    if (!status.ok) return null
+    return { root: inside.stdout.trim(), lines: status.stdout.split(/\r?\n/).filter(Boolean) }
+  }
+
+  _parseGitStatus(lines) {
+    const files = []
+    for (const line of lines) {
+      if (!line || line.length < 4) continue
+      let file = line.slice(3).trim()
+      const arrow = file.indexOf(' -> ')
+      if (arrow >= 0) file = file.slice(arrow + 4)
+      if (file.startsWith('"') && file.endsWith('"')) file = file.slice(1, -1)
+      if (file) files.push(file)
+    }
+    return [...new Set(files)]
+  }
+
+  _ensureWorktree(task) {
+    if (task.worktree && task.worktree.path && fs.existsSync(task.worktree.path)) {
+      task.worktree.removed = false
+      return task.worktree
+    }
+    const repo = this._git(task.baseCwd || task.cwd, ['rev-parse', '--show-toplevel'])
+    if (!repo.ok) throw new UserError('这个任务要求隔离工作区，但工作目录不在 git 仓库内。')
+    const repoRoot = repo.stdout.trim()
+    const base = path.join(path.dirname(this.statePath), 'worktrees')
+    fs.mkdirSync(base, { recursive: true })
+    const worktreePath = path.join(base, `${path.basename(repoRoot)}-${task.id}`)
+    const branch = (task.worktree && task.worktree.branch) || `agent-hub/${task.id}`
+    if (fs.existsSync(worktreePath)) {
+      task.worktree = { repoRoot, path: worktreePath, branch, createdAt: task.worktree?.createdAt || now(), removed: false }
+      return task.worktree
+    }
+    const existsBranch = this._git(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
+    const add = existsBranch.ok
+      ? this._git(repoRoot, ['worktree', 'add', worktreePath, branch])
+      : this._git(repoRoot, ['worktree', 'add', '-b', branch, worktreePath, 'HEAD'])
+    if (!add.ok) {
+      throw new UserError(`创建隔离工作区失败：${(add.stderr || add.error || 'git worktree add 失败').trim()}`)
+    }
+    task.worktree = { repoRoot, path: worktreePath, branch, createdAt: now(), removed: false }
+    return task.worktree
+  }
+
+  _collectResult(task, live) {
+    let filesModified = []
+    let gitStatus = ''
+    let diffStat = ''
+    const wt = task.worktree
+    const cwd = wt && wt.path ? wt.path : task.cwd
+    if (wt && wt.path) {
+      const st = this._git(cwd, ['status', '--porcelain'])
+      if (st.ok) {
+        const lines = st.stdout.split(/\r?\n/).filter(Boolean)
+        filesModified = this._parseGitStatus(lines)
+        gitStatus = lines.slice(0, 30).join('\n')
+      }
+      const diff = this._git(cwd, ['diff', '--stat', 'HEAD'])
+      if (diff.ok) diffStat = clip(diff.stdout.trim(), 2000)
+    } else if (live && live.preGit) {
+      const post = this._gitSnapshot(task.cwd)
+      if (post) {
+        const before = new Set(live.preGit.lines)
+        const changed = post.lines.filter(line => !before.has(line))
+        filesModified = this._parseGitStatus(changed)
+        gitStatus = changed.slice(0, 30).join('\n')
+      }
+    }
+    const result = {
+      filesModified: filesModified.slice(0, 50),
+      filesModifiedCount: filesModified.length,
+      gitStatus: clip(gitStatus, 1500),
+      diffStat: clip(diffStat, 2000),
+    }
+    if (task.worktree) result.worktree = { branch: task.worktree.branch, path: task.worktree.path, removed: Boolean(task.worktree.removed) }
+    return result
+  }
+
+  _pickFallbackAgent(task, allAgents) {
+    const tried = new Set([...(task.attempts || []).map(attempt => attempt.agentId), ...(task.excludedAgents || [])])
+    const eligible = agent => agent && !tried.has(agent.id) && agent.enabled !== false && agent.runnable && !agent.quotaExhausted
+    for (const id of task.fallbackChain || []) {
+      const agent = allAgents.find(item => item.id === id)
+      if (eligible(agent)) return agent
+    }
+    const routing = routeTask(allAgents, { prompt: task.prompt, taskType: task.taskType, priority: task.priority, allowQueue: true })
+    for (const item of routing.ranking) {
+      if (!item.eligible || tried.has(item.agentId)) continue
+      const agent = allAgents.find(entry => entry.id === item.agentId)
+      if (eligible(agent)) return agent
+    }
+    return null
+  }
+
+  _scheduleDrain() {
+    if (this.disposed || this.drainScheduled) return
+    this.drainScheduled = true
+    const timer = setTimeout(() => {
+      this.drainScheduled = false
+      this._drainQueue().catch(error => this.ctx.logger?.warn?.('agent-hub: drain queue failed', error))
+    }, 0)
+    if (typeof timer.unref === 'function') timer.unref()
+  }
+
+  async _drainQueue() {
+    if (this.draining) { this.drainAgain = true; return this.drainPromise }
+    this.draining = true
+    this.drainPromise = (async () => {
+      do {
+        this.drainAgain = false
+        let detection
+        try { detection = await this._ensureDetection(false) } catch { detection = null }
+        if (!detection) break
+        const allAgents = this._buildAllAgents(detection)
+        const selectedAgents = allAgents.filter(agent => agent.selected)
+        const byId = new Map(selectedAgents.map(agent => [agent.id, agent]))
+        let changed = false
+        const ordered = [...this.state.tasks].reverse()
+        for (const task of ordered) {
+          if (task.status !== 'queued') continue
+          // dependencies
+          if (Array.isArray(task.dependsOn) && task.dependsOn.length) {
+            const deps = task.dependsOn.map(id => this.state.tasks.find(item => item.id === id)).filter(Boolean)
+            const failedDep = deps.find(dep => dep.status === 'failed' || dep.status === 'cancelled' || dep.status === 'blocked')
+            if (failedDep) {
+              task.status = 'blocked'
+              task.endedAt = now()
+              task.error = `前置任务未完成：${failedDep.title}（${failedDep.status}）`
+              task.queueReason = null
+              task.waitingFor = null
+              this._pushEvent(task, { type: 'error', text: task.error })
+              changed = true
+              continue
+            }
+            const pending = deps.filter(dep => dep.status !== 'succeeded')
+            if (pending.length) {
+              task.queueReason = 'waiting-deps'
+              task.waitingFor = pending.map(dep => ({ id: dep.id, title: dep.title }))
+              continue
+            }
+            task.waitingFor = null
+          }
+          // automatic fallback assignment after a failed attempt
+          if (task.fallbackNeeded) {
+            const candidate = this._pickFallbackAgent(task, selectedAgents)
+            if (!candidate) {
+              task.status = 'failed'
+              task.fallbackNeeded = false
+              task.endedAt = now()
+              task.queueReason = null
+              task.error = clip(`${task.fallbackReason || '执行失败'}（没有更多可改派的候选 Agent）`, 1500)
+              this._pushEvent(task, { type: 'error', text: task.error })
+              changed = true
+              continue
+            }
+            const previousName = task.agentName
+            const previousReason = task.fallbackReason || '上一轮执行失败'
+            task.agentId = candidate.id
+            task.agentName = candidate.name
+            task.error = null
+            task.endedAt = null
+            task.exitCode = null
+            task.summary = ''
+            task.fallbackNeeded = false
+            task.fallbackReason = null
+            task.queueReason = null
+            if (task.routing) task.routing.selectedId = candidate.id
+            this._pushEvent(task, { type: 'event', text: `自动改派：${previousName}（${clip(previousReason, 80)}）→ ${candidate.name}` })
+            changed = true
+          }
+          let agent = byId.get(task.agentId)
+          if (!agent) {
+            task.status = 'failed'
+            task.endedAt = now()
+            task.error = '找不到任务指定的 Agent（可能已取消勾选或删除）。'
+            task.queueReason = null
+            this._pushEvent(task, { type: 'error', text: task.error })
+            changed = true
+            continue
+          }
+          if (!agent.runnable || agent.quotaExhausted || agent.enabled === false) {
+            const reason = agent.enabled === false ? `${agent.name} 已停用`
+              : agent.quotaExhausted ? `${agent.name} 额度已耗尽`
+                : `${agent.name} 当前不可派发`
+            const blockedName = agent.name
+            task.excludedAgents = [...new Set([...(task.excludedAgents || []), agent.id])]
+            const candidate = task.autoFallback !== false && (task.attempts || []).length < (Number(task.maxAttempts) || 1)
+              ? this._pickFallbackAgent(task, selectedAgents)
+              : null
+            if (candidate) {
+              task.agentId = candidate.id
+              task.agentName = candidate.name
+              if (task.routing) task.routing.selectedId = candidate.id
+              this._pushEvent(task, { type: 'event', text: `自动改派：${blockedName}（${reason}）→ ${candidate.name}` })
+              agent = candidate
+              changed = true
+            } else {
+              task.status = 'failed'
+              task.endedAt = now()
+              task.error = `${reason}，且没有其他可改派的候选 Agent。`
+              task.queueReason = null
+              this._pushEvent(task, { type: 'error', text: task.error })
+              changed = true
+              continue
+            }
+          }
+          const running = this.state.tasks.filter(item => item.agentId === agent.id && item.status === 'running').length
+          if (running >= agent.maxConcurrent) {
+            if (task.queueReason !== 'agent-busy') { task.queueReason = 'agent-busy'; changed = true }
+            continue
+          }
+          task.queueReason = null
+          task.agentName = agent.name
+          this._startTask(task, agent)
+          changed = true
+        }
+        if (changed) this._persistSync()
+      } while (this.drainAgain)
+    })().finally(() => { this.draining = false; this.drainPromise = null })
+    return this.drainPromise
+  }
+
   async dispatchTask(sessionId, input = {}) {
     const prompt = String(input.prompt ?? input.task ?? '').trim()
     if (!prompt) throw new UserError('请先写下任务内容。')
@@ -952,8 +1336,9 @@ export class AgentHubService {
     const mode = MODES.includes(input.mode) ? input.mode : 'read-only'
     const priority = normalizePriority(input.priority)
     const taskTypeInput = normalizeTaskType(input.taskType)
+    const queue = input.queue !== false
     const snapshot = await this.getSnapshot(sessionId)
-    const routing = routeTask(snapshot.agents, { prompt, taskType: taskTypeInput, priority })
+    const routing = routeTask(snapshot.agents, { prompt, taskType: taskTypeInput, priority, allowQueue: queue })
     const requestedAgentId = typeof input.agentId === 'string' && input.agentId.trim() ? input.agentId.trim() : null
     const chosenId = requestedAgentId || routing.recommendedId
     if (!chosenId) {
@@ -975,37 +1360,31 @@ export class AgentHubService {
     const agent = snapshot.agents.find(item => item.id === chosenId)
     if (!agent) throw new UserError('找不到指定的 Agent。')
     const cwd = this._validateCwd(input.cwd, snapshot.defaultCwd)
-    // Validate arguments before writing a ledger entry, so a misconfigured
-    // adapter produces a clear error instead of an instantly-failed task.
-    let args
-    if (agent.source === 'custom') args = [...(agent.extraArgs || [])]
-    else {
-      try { args = buildArgs(agent.id, mode, cwd, agent.extraArgs) }
-      catch (error) { throw new UserError(String(error.message ?? error)) }
+    // Validate arguments before writing a ledger entry; real arguments are rebuilt at start time.
+    if (agent.source !== 'custom') {
+      try { buildArgs(agent.id, mode, cwd, agent.extraArgs) } catch (error) { throw new UserError(String(error.message ?? error)) }
     }
-
-    const task = {
-      id: `task-${randomUUID().slice(0, 8)}`,
+    const dependsOn = this._resolveDependencies(input.dependsOn)
+    const reuseWorktree = input.reuseWorktree && input.reuseWorktree.path && !input.reuseWorktree.removed && fs.existsSync(input.reuseWorktree.path)
+      ? { ...input.reuseWorktree, removed: false }
+      : null
+    const fallbackChain = routing.ranking.filter(item => item.eligible && item.agentId !== agent.id).slice(0, 3).map(item => item.agentId)
+    const autoFallback = input.fallback !== false
+    const maxAttempts = autoFallback ? Math.max(1, Math.min(4, Number(input.maxAttempts) || 3)) : 1
+    const timeoutMs = Number.isFinite(Number(input.timeoutMs)) ? Math.max(0, Math.min(6 * 60 * 60 * 1000, Number(input.timeoutMs))) : 0
+    const parentTaskId = typeof input.parentTaskId === 'string' && this.state.tasks.some(task => task.id === input.parentTaskId) ? input.parentTaskId : null
+    const task = this._buildTaskRecord({
       title: deriveTitle(prompt, input.title),
       prompt,
       taskType: routing.taskType,
       taskTypeInferred: routing.taskTypeInferred,
       priority,
       mode,
-      cwd,
+      cwd: reuseWorktree ? reuseWorktree.path : cwd,
+      baseCwd: cwd,
       agentId: agent.id,
       agentName: agent.name,
-      status: 'queued',
-      createdAt: now(),
-      startedAt: null,
-      endedAt: null,
-      exitCode: null,
-      error: null,
-      summary: '',
-      lastActivity: '等待启动',
-      lastActivityAt: now(),
-      events: [{ time: now(), type: 'start', text: `准备交给 ${agent.name}${requestedAgentId ? '（手动选择）' : '（DSH 推荐）'}` }],
-      usage: { reported: false },
+      initialActivity: `准备交给 ${agent.name}${requestedAgentId ? '（手动选择）' : '（DSH 推荐）'}`,
       routing: {
         recommendedId: routing.recommendedId,
         selectedId: agent.id,
@@ -1014,13 +1393,33 @@ export class AgentHubService {
         taskType: routing.taskType,
         priority,
       },
-    }
+      dependsOn,
+      parentTaskId,
+      planId: typeof input.planId === 'string' ? input.planId : null,
+      planKey: typeof input.planKey === 'string' ? input.planKey : null,
+      autoFallback,
+      fallbackChain,
+      maxAttempts,
+      isolate: reuseWorktree ? 'none' : this._normalizeIsolate(input.isolate, mode),
+      timeoutMs,
+      worktree: reuseWorktree,
+    })
     this.state.tasks.unshift(task)
     this._trimTasks()
     this._persistSync()
-    const started = this._startTask(task, agent, args)
+    await this._drainQueue()
+    const fresh = this.state.tasks.find(item => item.id === task.id) || task
     const next = await this.getSnapshot(sessionId)
-    return { snapshot: next, taskId: task.id, agentId: agent.id, started, routing }
+    return {
+      snapshot: next,
+      taskId: task.id,
+      agentId: fresh.agentId,
+      started: fresh.status === 'running',
+      queued: fresh.status === 'queued',
+      status: fresh.status,
+      task: summarizeTask(fresh),
+      routing,
+    }
   }
 
   _trimTasks() {
@@ -1039,15 +1438,25 @@ export class AgentHubService {
     task.lastActivityAt = item.time
   }
 
-  _startTask(task, agent, args) {
+  _startTask(task, agent) {
     let live
     try {
+      if (task.isolate === 'worktree' || (task.isolate === 'auto' && task.mode === 'workspace-write')) {
+        const wt = this._ensureWorktree(task)
+        task.cwd = wt.path
+      }
+      let preGit = null
+      if (!task.worktree) preGit = this._gitSnapshot(task.cwd)
+      const args = agent.source === 'custom'
+        ? [...(agent.extraArgs || [])]
+        : buildArgs(agent.id, task.mode, task.cwd, agent.extraArgs)
+      const promptText = this._promptForTask(task, agent)
       const parser = createParser(agent.id)
       const controller = new AbortController()
       const handle = this.ctx.subprocess.spawn({
         argv: [agent.executable, ...args],
         cwd: task.cwd,
-        stdio: { stdin: { data: task.prompt }, stdout: 'pipe', stderr: 'pipe' },
+        stdio: { stdin: { data: promptText }, stdout: 'pipe', stderr: 'pipe' },
         graceMs: 4000,
         signal: controller.signal,
         env: { ...process.env },
@@ -1069,12 +1478,23 @@ export class AgentHubService {
         abortReason: null,
         abortMessage: null,
         finalized: false,
+        preGit,
       }
       this.live.set(task.id, live)
+      task.attempts = Array.isArray(task.attempts) ? task.attempts : []
+      task.attempts.push({ agentId: agent.id, agentName: agent.name, startedAt: now(), endedAt: null, status: 'running', error: null })
+      if (task.attempts.length > 8) task.attempts.splice(0, task.attempts.length - 8)
       task.status = 'running'
-      task.startedAt = now()
-      this._pushEvent(task, { type: 'start', text: `已启动 ${agent.name}` })
-      const timer = setTimeout(() => this._abortLive(live, 'timeout', `超过 ${Math.round(this.taskTimeoutMs / 1000)} 秒，任务已自动终止。`), this.taskTimeoutMs)
+      task.startedAt = task.startedAt || now()
+      task.endedAt = null
+      task.error = null
+      task.summary = ''
+      task.fallbackNeeded = false
+      task.fallbackReason = null
+      task.queueReason = null
+      this._pushEvent(task, { type: 'start', text: `已启动 ${agent.name}${task.worktree ? `（隔离工作区 ${task.worktree.branch}）` : ''}` })
+      const timeoutMs = Number(task.timeoutMs) > 0 ? Number(task.timeoutMs) : this.taskTimeoutMs
+      const timer = setTimeout(() => this._abortLive(live, 'timeout', `超过 ${Math.round(timeoutMs / 1000)} 秒，任务已自动终止。`), timeoutMs)
       if (typeof timer.unref === 'function') timer.unref()
       live.timer = timer
       handle.stdout?.on('data', chunk => this._onOutput(live, String(chunk)))
@@ -1195,19 +1615,38 @@ export class AgentHubService {
     task.endedAt = now()
     task.usage = live.usage.reported ? live.usage : { reported: false }
     task.finalText = live.finalText || live.assistantFallback || ''
+    const attempts = Array.isArray(task.attempts) ? task.attempts : []
+    const attempt = attempts[attempts.length - 1]
+    if (attempt) {
+      attempt.endedAt = now()
+      attempt.status = task.status
+      attempt.error = task.status === 'succeeded' ? null : clip(task.error || '', 300)
+    }
     task.summary = clip(
       task.status === 'succeeded'
         ? (live.finalText || live.assistantFallback || live.plainTail || '任务完成，Agent 没有返回文本。')
         : (task.error || live.finalText || live.assistantFallback || live.plainTail || '任务未完成。'),
       8000,
     )
-    if (task.status === 'succeeded') {
+    try { task.result = this._collectResult(task, live) } catch { /* keep previous result */ }
+    const canFallback = task.status === 'failed'
+      && task.autoFallback !== false
+      && attempts.length < (Number(task.maxAttempts) || 1)
+    if (canFallback) {
+      task.status = 'queued'
+      task.queueReason = 'fallback'
+      task.fallbackNeeded = true
+      task.fallbackReason = task.error || '执行失败'
+      task.endedAt = null
+      this._pushEvent(task, { type: 'event', text: `本轮失败（${clip(task.fallbackReason, 120)}）；准备自动改派给下一位候选 Agent` })
+    } else if (task.status === 'succeeded') {
       task.error = null
       this._pushEvent(task, { type: 'result', text: '任务完成' })
     } else {
-      this._pushEvent(task, { type: 'error', text: task.error || '任务未完成' })
+      this._pushEvent(task, { type: 'error', text: task.error || (task.status === 'cancelled' ? '任务已取消' : '任务未完成') })
     }
     this._persistSync()
+    this._scheduleDrain()
   }
 
   async cancelTask(sessionId, taskId) {
@@ -1302,6 +1741,41 @@ export class AgentHubService {
     delete this.state.manualQuotas[def.id]
     this._persistSync()
     return { snapshot: await this.getSnapshot(sessionId) }
+  }
+
+  async saveAgentProfile(sessionId, payload = {}) {
+    const { def } = await this._requireDef(payload.agentId)
+    const input = payload.profile && typeof payload.profile === 'object' ? payload.profile : {}
+    const entry = {}
+    if (typeof input.model === 'string' && input.model.trim()) entry.model = clip(input.model.trim(), 60)
+    if (typeof input.notes === 'string' && input.notes.trim()) entry.notes = clip(input.notes.trim(), 1000)
+    if (input.maxConcurrent !== undefined && input.maxConcurrent !== null && input.maxConcurrent !== '') {
+      const mc = Number(input.maxConcurrent)
+      if (!Number.isInteger(mc) || mc < 1 || mc > 4) throw new UserError('并发数需为 1 到 4 的整数。')
+      entry.maxConcurrent = mc
+    }
+    if (input.typeScores && typeof input.typeScores === 'object') {
+      const scores = {}
+      for (const type of TASK_TYPES) {
+        if (input.typeScores[type] === undefined || input.typeScores[type] === null || input.typeScores[type] === '') continue
+        const value = Number(input.typeScores[type])
+        if (!Number.isFinite(value)) throw new UserError('能力分值必须是数字。')
+        const normalized = value > 1 ? value / 100 : value
+        scores[type] = Math.max(0, Math.min(1, Math.round(normalized * 100) / 100))
+      }
+      if (Object.keys(scores).length) entry.typeScores = scores
+    }
+    if (Object.keys(entry).length) this.state.agentProfiles[def.id] = entry
+    else delete this.state.agentProfiles[def.id]
+    this._persistSync()
+    return { snapshot: await this.getSnapshot(sessionId), agentId: def.id }
+  }
+
+  async resetAgentProfile(sessionId, payload = {}) {
+    const { def } = await this._requireDef(payload.agentId)
+    delete this.state.agentProfiles[def.id]
+    this._persistSync()
+    return { snapshot: await this.getSnapshot(sessionId), agentId: def.id }
   }
 
   async saveAgentConfig(sessionId, payload = {}) {
@@ -1508,6 +1982,188 @@ export class AgentHubService {
     return { snapshot, opened, failed, message }
   }
 
+  async worktreeAction(sessionId, payload = {}) {
+    const task = this.state.tasks.find(item => item.id === payload.taskId)
+    if (!task) throw new UserError('找不到这个任务。')
+    const wt = task.worktree
+    if (!wt) throw new UserError('这个任务没有隔离工作区。')
+    const action = payload.action || 'status'
+    if (action === 'diff') {
+      if (wt.removed) throw new UserError('隔离工作区已清理，只能查看分支：' + wt.branch)
+      const st = this._git(wt.path, ['status', '--porcelain'])
+      const diff = this._git(wt.path, ['diff', '--stat', 'HEAD'])
+      const parts = []
+      if (diff.ok && diff.stdout.trim()) parts.push(diff.stdout.trim())
+      if (st.ok && st.stdout.trim()) parts.push('未提交/未跟踪改动：\n' + st.stdout.trim())
+      return { taskId: task.id, branch: wt.branch, path: wt.path, ok: diff.ok, diff: clip(parts.join('\n') || '（没有检测到未提交的改动）', 6000) }
+    }
+    if (action === 'remove') {
+      if (wt.removed) return { snapshot: await this.getSnapshot(sessionId), taskId: task.id, removed: true, branch: wt.branch }
+      const st = this._git(wt.path, ['status', '--porcelain'])
+      const dirty = st.ok && st.stdout.trim().length > 0
+      if (dirty && payload.force !== true) throw new UserError('隔离工作区还有未提交的改动；确认丢弃请带 force=true 再试。')
+      const remove = this._git(wt.repoRoot || task.baseCwd, ['worktree', 'remove', ...(payload.force === true ? ['--force'] : []), wt.path])
+      if (!remove.ok && fs.existsSync(wt.path)) {
+        throw new UserError(`移除隔离工作区失败：${(remove.stderr || remove.error || '').trim()}`)
+      }
+      wt.removed = true
+      wt.removedAt = now()
+      this._pushEvent(task, { type: 'event', text: `已清理隔离工作区（分支 ${wt.branch} 保留）` })
+      this._persistSync()
+      return { snapshot: await this.getSnapshot(sessionId), taskId: task.id, removed: true, branch: wt.branch }
+    }
+    return { taskId: task.id, worktree: { branch: wt.branch, path: wt.path, removed: Boolean(wt.removed) } }
+  }
+
+  async retryTask(sessionId, payload = {}) {
+    const task = this.state.tasks.find(item => item.id === payload.taskId)
+    if (!task) throw new UserError('找不到这个任务。')
+    if (task.status === 'running' || task.status === 'queued') throw new UserError('这个任务正在运行或排队，无需重试。')
+    if (task.status === 'succeeded') throw new UserError('这个任务已经成功完成；要追加要求请用「继续追问」。')
+    if (typeof payload.agentId === 'string' && payload.agentId.trim()) {
+      const snapshot = await this.getSnapshot(sessionId)
+      const agent = snapshot.agents.find(item => item.id === payload.agentId.trim())
+      if (!agent) throw new UserError('指定的 Agent 不可用（可能未勾选或不存在）。')
+      task.agentId = agent.id
+      task.agentName = agent.name
+    }
+    task.status = 'queued'
+    task.error = null
+    task.endedAt = null
+    task.exitCode = null
+    task.summary = ''
+    task.fallbackNeeded = false
+    task.fallbackReason = null
+    task.queueReason = null
+    if (task.worktree && task.worktree.removed) {
+      task.worktree = null
+      task.cwd = task.baseCwd || task.cwd
+    }
+    this._pushEvent(task, { type: 'event', text: '重新加入队列' })
+    this._persistSync()
+    await this._drainQueue()
+    const fresh = this.state.tasks.find(item => item.id === task.id)
+    return { snapshot: await this.getSnapshot(sessionId), taskId: task.id, status: fresh?.status || 'queued', task: summarizeTask(fresh || task) }
+  }
+
+  async followUpTask(sessionId, payload = {}) {
+    const parent = this.state.tasks.find(item => item.id === payload.taskId)
+    if (!parent) throw new UserError('找不到这个任务。')
+    if (parent.status === 'running' || parent.status === 'queued') throw new UserError('这个任务还在运行或排队，请等它结束或先取消。')
+    const prompt = String(payload.prompt ?? '').trim()
+    if (!prompt) throw new UserError('请写下要继续或追问的内容。')
+    const reuseWorktree = parent.worktree && !parent.worktree.removed && parent.worktree.path && fs.existsSync(parent.worktree.path)
+      ? { ...parent.worktree }
+      : null
+    const result = await this.dispatchTask(sessionId, {
+      prompt,
+      title: payload.title || `续：${parent.title}`,
+      taskType: payload.taskType || parent.taskType,
+      priority: payload.priority || parent.priority,
+      mode: MODES.includes(payload.mode) ? payload.mode : parent.mode,
+      agentId: typeof payload.agentId === 'string' && payload.agentId.trim() ? payload.agentId.trim() : parent.agentId,
+      cwd: reuseWorktree ? undefined : (parent.baseCwd || parent.cwd),
+      parentTaskId: parent.id,
+      reuseWorktree,
+      fallback: payload.fallback,
+      isolate: reuseWorktree ? 'none' : (payload.isolate || 'auto'),
+      queue: payload.queue,
+    })
+    return { ...result, parentTaskId: parent.id }
+  }
+
+  async createPlan(sessionId, payload = {}) {
+    const rawTasks = Array.isArray(payload.tasks) ? payload.tasks : []
+    if (rawTasks.length === 0) throw new UserError('计划里至少需要一个任务。')
+    if (rawTasks.length > 12) throw new UserError('一个计划最多 12 个任务。')
+    const snapshot = await this.getSnapshot(sessionId)
+    const planId = `plan-${randomUUID().slice(0, 8)}`
+    const shared = payload.defaults && typeof payload.defaults === 'object' ? payload.defaults : {}
+    const keys = new Map()
+    rawTasks.forEach((item, index) => {
+      const key = typeof item?.key === 'string' && item.key.trim() ? item.key.trim() : `t${index + 1}`
+      if (keys.has(key)) throw new UserError(`任务 key 重复：${key}`)
+      keys.set(key, { index })
+    })
+    const planned = {}
+    const created = []
+    const max = (a, b) => Math.min(4, Math.max(a, b))
+    for (let index = 0; index < rawTasks.length; index++) {
+      const item = rawTasks[index] || {}
+      const prompt = String(item.prompt ?? item.task ?? '').trim()
+      if (!prompt) throw new UserError(`第 ${index + 1} 个任务缺少描述。`)
+      if (prompt.length > MAX_PROMPT) throw new UserError(`第 ${index + 1} 个任务内容过长。`)
+      const key = typeof item.key === 'string' && item.key.trim() ? item.key.trim() : `t${index + 1}`
+      const dependsOn = []
+      for (const depRef of Array.isArray(item.dependsOn) ? item.dependsOn : []) {
+        const ref = keys.get(String(depRef))
+        if (!ref) throw new UserError(`任务 ${key} 依赖了不存在的 key：${depRef}`)
+        if (ref.index >= index) throw new UserError(`任务 ${key} 只能依赖排在它前面的任务。`)
+        const depKey = rawTasks[ref.index]?.key && String(rawTasks[ref.index].key).trim() ? String(rawTasks[ref.index].key).trim() : `t${ref.index + 1}`
+        const depTask = created.find(task => task.planKey === depKey)
+        if (depTask) dependsOn.push(depTask.id)
+      }
+      const mode = MODES.includes(item.mode) ? item.mode : (MODES.includes(shared.mode) ? shared.mode : 'read-only')
+      const priority = normalizePriority(item.priority || shared.priority)
+      const taskTypeInput = normalizeTaskType(item.taskType !== undefined ? item.taskType : shared.taskType)
+      const requestedAgentId = typeof (item.agentId ?? item.assignee) === 'string' && String(item.agentId ?? item.assignee).trim() ? String(item.agentId ?? item.assignee).trim() : null
+      if (requestedAgentId && !snapshot.agents.some(agent => agent.id === requestedAgentId)) {
+        throw new UserError(`任务 ${key} 指定的 Agent 不在已启用列表中：${requestedAgentId}`)
+      }
+      // Spread parallel tasks across agents: count tasks planned so far as extra load.
+      const overlayAgents = snapshot.agents.map(agent => ({ ...agent, runningCount: (agent.runningCount || 0) + (planned[agent.id] || 0) }))
+      const routing = routeTask(overlayAgents, { prompt, taskType: taskTypeInput, priority, allowQueue: true })
+      const chosenId = requestedAgentId || routing.recommendedId
+      if (!chosenId) throw new UserError(routing.reasonNoEligible || `任务 ${key} 当前没有可派发的 Agent。`)
+      const ranked = routing.ranking.find(row => row.agentId === chosenId)
+      if (ranked && !ranked.eligible) throw new UserError(`任务 ${key} 不能交给 ${ranked.agentName}：${ranked.blockedBy.join('、')}`)
+      const agent = snapshot.agents.find(entry => entry.id === chosenId)
+      if (!agent) throw new UserError(`任务 ${key} 指定的 Agent 不可用。`)
+      if (agent.source !== 'custom') {
+        try { buildArgs(agent.id, mode, snapshot.defaultCwd, agent.extraArgs) } catch (error) { throw new UserError(`任务 ${key}：${error.message ?? error}`) }
+      }
+      planned[chosenId] = (planned[chosenId] || 0) + 1
+      const cwd = this._validateCwd(item.cwd !== undefined ? item.cwd : shared.cwd, snapshot.defaultCwd)
+      const fallbackChain = routing.ranking.filter(row => row.eligible && row.agentId !== agent.id).slice(0, 3).map(row => row.agentId)
+      const autoFallback = (item.fallback !== undefined ? item.fallback : shared.fallback) !== false
+      const task = this._buildTaskRecord({
+        title: deriveTitle(prompt, item.title),
+        prompt,
+        taskType: routing.taskType,
+        taskTypeInferred: routing.taskTypeInferred,
+        priority,
+        mode,
+        cwd,
+        baseCwd: cwd,
+        agentId: agent.id,
+        agentName: agent.name,
+        initialActivity: `计划 ${planId}：已分配 ${agent.name}`,
+        routing: { recommendedId: routing.recommendedId, selectedId: agent.id, score: ranked?.score ?? 0, manual: requestedAgentId !== null, taskType: routing.taskType, priority },
+        dependsOn,
+        planId,
+        planKey: key,
+        autoFallback,
+        fallbackChain,
+        maxAttempts: autoFallback ? 3 : 1,
+        isolate: this._normalizeIsolate(item.isolate !== undefined ? item.isolate : shared.isolate, mode),
+        timeoutMs: Number(item.timeoutMs) || Number(shared.timeoutMs) || 0,
+      })
+      this.state.tasks.unshift(task)
+      created.push(task)
+      this._trimTasks()
+    }
+    this._persistSync()
+    await this._drainQueue()
+    const tasks = created.map(task => {
+      const fresh = this.state.tasks.find(item => item.id === task.id) || task
+      return {
+        id: fresh.id, key: fresh.planKey, title: fresh.title, agentId: fresh.agentId, agentName: fresh.agentName,
+        status: fresh.status, dependsOn: fresh.dependsOn, queueReason: fresh.queueReason || null,
+      }
+    })
+    return { planId, goal: clip(String(payload.goal ?? ''), 300), tasks, snapshot: await this.getSnapshot(sessionId) }
+  }
+
   compactStatus(snapshot, includeTasks = true, includeLogs = false) {
     const allAgents = snapshot.allAgents || snapshot.agents
     const result = {
@@ -1545,6 +2201,9 @@ export class AgentHubService {
         quotaProbe: agent.quotaProbe,
         runningCount: agent.runningCount,
         reliability: Number(agent.reliability?.toFixed?.(2) ?? agent.reliability),
+        model: agent.model || '',
+        maxConcurrent: agent.maxConcurrent ?? 1,
+        dispatchNotes: agent.dispatchNotes || '',
         strengths: agent.strengths,
         taskStats: { succeeded: agent.taskStats.succeeded, failed: agent.taskStats.failed, cancelled: agent.taskStats.cancelled },
         executable: agent.executable,
@@ -1579,6 +2238,16 @@ export class AgentHubService {
         error: task.error,
         summary: clip(task.summary ?? '', 800),
         usage: task.usage,
+        planId: task.planId ?? null,
+        planKey: task.planKey ?? null,
+        parentTaskId: task.parentTaskId ?? null,
+        dependsOn: task.dependsOn || [],
+        queueReason: task.queueReason ?? null,
+        waitingFor: task.waitingFor ?? null,
+        attemptCount: task.attemptCount ?? 0,
+        attempts: (task.attempts || []).map(attempt => ({ agentId: attempt.agentId, agentName: attempt.agentName, status: attempt.status, error: attempt.error || null, startedAt: attempt.startedAt, endedAt: attempt.endedAt })),
+        worktree: task.worktree || null,
+        result: task.result || null,
         ...(includeLogs ? { events: task.events } : {}),
       }))
     }

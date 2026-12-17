@@ -393,6 +393,7 @@ window.__ModuleLoader__.load({
     function taskStatusInfo(status, t) {
       if (status === 'running') return { label: t('运行中', 'Running'), tone: 'running' }
       if (status === 'queued') return { label: t('排队中', 'Queued'), tone: 'queued' }
+      if (status === 'blocked') return { label: t('已阻塞', 'Blocked'), tone: 'failed' }
       if (status === 'succeeded') return { label: t('已完成', 'Done'), tone: 'ready' }
       if (status === 'failed') return { label: t('失败', 'Failed'), tone: 'failed' }
       if (status === 'cancelled') return { label: t('已取消', 'Cancelled'), tone: 'warn' }
@@ -630,6 +631,7 @@ window.__ModuleLoader__.load({
     function RecPanel({ routing, zh, t, selectedAgentId, setSelectedAgentId }) {
       if (!routing) return null
       const top = routing.ranking.slice(0, 3)
+      const fallbackAgents = routing.ranking.filter(item => item.eligible && item.agentId !== routing.recommendedId).slice(0, 3)
       const typeLabel = TYPE_LABELS[routing.taskType]?.[zh ? 0 : 1] || routing.taskTypeLabel
       const priorityLabel = routing.priority === 'quota' ? t('省额度优先', 'Save quota first') : routing.priority === 'quality' ? t('质量优先', 'Quality first') : t('均衡', 'Balanced')
       const weights = routing.weights || {}
@@ -661,6 +663,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'ah-rec-note' }, t('未手动指定时，直接点「派发任务」会自动采用这位。', 'Used automatically when you press Dispatch without pinning another agent.'))
                 : h('button', { className: 'ah-btn', type: 'button', onClick: () => setSelectedAgentId(item.agentId) }, t('改用这位', 'Use instead')),
         ))),
+        fallbackAgents.length ? h('div', { className: 'ah-hint' }, t(`失败/忙碌时的备选顺序：${fallbackAgents.map(item => item.agentName).join(' → ')}`, `Fallback order: ${fallbackAgents.map(item => item.agentName).join(' → ')}`)) : null,
         (zh ? routing.tip : (routing.tipEn || routing.tip)) ? h('div', { className: 'ah-hint' }, zh ? routing.tip : (routing.tipEn || routing.tip)) : null,
         (zh ? routing.reasonNoEligible : (routing.reasonNoEligibleEn || routing.reasonNoEligible)) ? h('div', { className: 'ah-banner' }, zh ? routing.reasonNoEligible : (routing.reasonNoEligibleEn || routing.reasonNoEligible)) : null,
         h('div', { className: 'ah-hint' }, t('可手动改选其他可用 Agent；自动排序会优先列出当前可接单的候选。', 'You can pick another ready agent; auto-ranking lists eligible candidates first.')))
@@ -694,12 +697,19 @@ window.__ModuleLoader__.load({
         const payload = {
           prompt: draft.prompt, title: draft.title || undefined, taskType: draft.taskType, priority: draft.priority,
           mode: draft.mode, cwd: draft.cwd || data.defaultCwd, agentId: selectedAgentId || undefined,
+          queue: draft.queue !== false, fallback: draft.fallback !== false, isolate: draft.isolate || 'auto',
         }
         const result = await perform('dispatch', payload)
         if (!result) return
-        const task = result.snapshot?.tasks?.find(item => item.id === result.taskId)
+        const task = result.snapshot?.tasks?.find(item => item.id === result.taskId) || result.task
         if (result.started) {
           setNotice(t(`已派发给 ${task?.agentName || result.agentId}。进度会自动刷新。`, `Dispatched to ${task?.agentName || result.agentId}. Progress refreshes automatically.`))
+          setDraft(previous => ({ ...previous, prompt: '', title: '' }))
+          setRouting(null)
+          setSelectedAgentId('')
+        } else if (result.status === 'queued' || result.queued) {
+          const reason = task?.queueReason === 'waiting-deps' ? t('等待前置任务完成后自动开始。', 'Starts after its prerequisite tasks succeed.') : t('Agent 空闲后会自动开始。', 'Starts automatically when the agent is free.')
+          setNotice(t(`已加入队列：${task?.agentName || result.agentId}。${reason}`, `Queued for ${task?.agentName || result.agentId}. ${reason}`))
           setDraft(previous => ({ ...previous, prompt: '', title: '' }))
           setRouting(null)
           setSelectedAgentId('')
@@ -730,6 +740,16 @@ window.__ModuleLoader__.load({
         h('label', { className: 'ah-check' },
           h('input', { type: 'checkbox', checked: draft.mode === 'workspace-write', onChange: event => set('mode', event.target.checked ? 'workspace-write' : 'read-only') }),
           t('允许修改下方工作目录中的文件（外部 Agent 的权限由它自己的 CLI 控制）', 'Allow editing files under the directory shown below (the external CLI controls its own permissions)')),
+        h('div', { className: 'ah-form-grid' },
+          h('label', { className: 'ah-check' },
+            h('input', { type: 'checkbox', checked: draft.queue !== false, onChange: event => set('queue', event.target.checked) }),
+            t('忙碌时排队等待', 'Queue when busy')),
+          h('label', { className: 'ah-check' },
+            h('input', { type: 'checkbox', checked: draft.fallback !== false, onChange: event => set('fallback', event.target.checked) }),
+            t('失败自动改派', 'Auto fallback')),
+          h('label', { className: 'ah-check' },
+            h('input', { type: 'checkbox', checked: draft.isolate !== 'none', onChange: event => set('isolate', event.target.checked ? 'auto' : 'none') }),
+            t('可写任务用独立 worktree', 'Worktree for write tasks'))),
         h('div', { className: `ah-scope${draft.mode === 'workspace-write' ? ' write' : ''}` },
           draft.mode === 'workspace-write'
             ? h(React.Fragment, null, t('可写范围：', 'Write scope: '), h('strong', null, effectiveCwd || t('（尚未确定）', '(not set)')), t('。此路径会随任务交给外部 Agent。', ' This path is passed to the external agent.'))
@@ -756,10 +776,34 @@ window.__ModuleLoader__.load({
     function TaskCard({ task, zh, t, perform }) {
       const info = taskStatusInfo(task.status, t)
       const agent = task.agentName || task.agentId
+      const [followOpen, setFollowOpen] = React.useState(false)
+      const [followText, setFollowText] = React.useState('')
+      const [diff, setDiff] = React.useState(null)
       const when = task.status === 'running' && task.startedAt
         ? t(`用时 ${fmtDuration(Date.now() - task.startedAt, true)}`, `${fmtDuration(Date.now() - task.startedAt, false)} elapsed`)
         : task.endedAt ? fmtDateTime(task.endedAt, zh) : fmtAge(task.createdAt, zh)
       const usage = usageText(task.usage, zh)
+      const waitingText = task.queueReason === 'waiting-deps' && task.waitingFor?.length
+        ? t(`等待前置任务：${task.waitingFor.map(item => item.title).join('、')}`, `Waiting for: ${task.waitingFor.map(item => item.title).join(', ')}`)
+        : task.queueReason === 'agent-busy' ? t('排队中：Agent 忙碌，结束后自动开始', 'Queued: agent busy; starts automatically')
+          : task.queueReason === 'fallback' ? t('正在改派给备选 Agent…', 'Reassigning to fallback agent…')
+            : task.status === 'queued' ? t('排队中', 'Queued') : null
+      async function sendFollow(event) {
+        event.preventDefault()
+        if (!followText.trim()) return
+        const result = await perform('followUpTask', { taskId: task.id, prompt: followText }, () => t('已把追问发给同一个 Agent。', 'Follow-up sent to the same agent.'))
+        if (result) { setFollowText(''); setFollowOpen(false) }
+      }
+      async function loadDiff() {
+        const result = await perform('worktreeAction', { taskId: task.id, action: 'diff' })
+        if (result) setDiff(result.diff || '')
+      }
+      async function removeWorktree() {
+        const result = await perform('worktreeAction', { taskId: task.id, action: 'remove' }, () => t('已清理隔离工作区（分支保留）。', 'Worktree removed (branch kept).'))
+        if (result) setDiff(null)
+      }
+      const worktree = task.worktree
+      const result = task.result
       return h('article', { className: `ah-card${task.status === 'running' ? ' running' : ''}`, 'data-task': task.id },
         h('div', { className: 'ah-task-head' },
           h('h4', { className: 'ah-task-title' }, task.title),
@@ -767,13 +811,37 @@ window.__ModuleLoader__.load({
         h('div', { className: 'ah-task-meta' },
           h('span', { className: 'ah-mini-avatar', style: { background: '#6b7280' }, 'aria-hidden': true }, (agent || '?').slice(0, 1).toUpperCase()),
           h('span', null, agent), h('span', null, '·'), h('span', null, when),
-          h('span', null, '·'), h('span', null, task.mode === 'workspace-write' ? t('可写', 'write') : t('只读', 'read-only'))),
+          h('span', null, '·'), h('span', null, task.mode === 'workspace-write' ? t('可写', 'write') : t('只读', 'read-only')),
+          task.attemptCount > 1 ? h('span', null, '·', t(`第 ${task.attemptCount} 次尝试`, `attempt ${task.attemptCount}`)) : null,
+          worktree ? h('span', null, '·', worktree.removed ? t('工作区已清理', 'worktree removed') : t(`隔离分支 ${worktree.branch}`, `branch ${worktree.branch}`)) : null),
         task.status === 'running' ? h('div', { className: 'ah-task-last' }, task.lastActivity || t('正在启动…', 'Starting…')) : null,
+        task.status === 'queued' && waitingText ? h('div', { className: 'ah-quota-meta' }, waitingText) : null,
         task.error && task.status !== 'succeeded' ? h('div', { className: 'ah-task-error' }, task.error) : null,
         task.summary && task.status !== 'running' && task.status !== 'failed' ? h('div', { className: 'ah-task-summary' }, clip(task.summary, 420)) : null,
+        result && result.filesModifiedCount > 0
+          ? h('div', { className: 'ah-quota-meta' }, t(`改动/新增文件 ${result.filesModifiedCount} 个：${result.filesModified.slice(0, 6).join('、')}${result.filesModifiedCount > 6 ? '…' : ''}`, `Files changed (${result.filesModifiedCount}): ${result.filesModified.slice(0, 6).join(', ')}${result.filesModifiedCount > 6 ? '…' : ''}`))
+          : null,
         usage ? h('div', { className: 'ah-quota-meta' }, usage) : null,
+        diff ? h('pre', { className: 'ah-pre' }, diff) : null,
+        task.attempts && task.attempts.length > 1 ? h('details', { className: 'ah-details' },
+          h('summary', null, t(`尝试记录（${task.attempts.length}）`, `Attempts (${task.attempts.length})`)),
+          h('ul', { className: 'ah-event-list' }, ...task.attempts.map((attempt, index) => h('li', { className: `ah-event${attempt.status === 'failed' ? ' error' : attempt.status === 'succeeded' ? ' result' : ''}`, key: index },
+            h('time', null, `#${index + 1}`),
+            h('span', null, `${attempt.agentName || attempt.agentId} · ${taskStatusInfo(attempt.status, t).label}${attempt.error ? ` · ${clip(attempt.error, 120)}` : ''}`))))) : null,
+        followOpen ? h('form', { className: 'ah-quota-editor', onSubmit: sendFollow },
+          h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('继续追问 / 反馈', 'Follow-up or feedback')),
+            h('textarea', { className: 'ah-textarea', style: { minHeight: '56px' }, value: followText, placeholder: t('例如：把上面的方案补成完整实现并运行测试', 'e.g. turn that plan into a full implementation and run tests'), onChange: event => setFollowText(event.target.value) })),
+          h('div', { className: 'ah-actions' },
+            h('button', { className: 'ah-btn primary', type: 'submit' }, t('发送给同一个 Agent', 'Send to the same agent')),
+            h('button', { className: 'ah-btn text', type: 'button', onClick: () => setFollowOpen(false) }, t('取消', 'Cancel')))) : null,
         h('div', { className: 'ah-actions' },
           task.status === 'running' ? h('button', { className: 'ah-btn danger', type: 'button', onClick: () => perform('cancelTask', { taskId: task.id }, () => t('已请求取消任务。', 'Cancellation requested.')) }, t('取消任务', 'Cancel task')) : null,
+          (task.status === 'failed' || task.status === 'cancelled' || task.status === 'blocked')
+            ? h('button', { className: 'ah-btn', type: 'button', onClick: () => perform('retryTask', { taskId: task.id }, () => t('已重新加入队列。', 'Requeued.')) }, t('重试', 'Retry')) : null,
+          task.status === 'succeeded'
+            ? h('button', { className: 'ah-btn', type: 'button', 'aria-expanded': followOpen, onClick: () => setFollowOpen(value => !value) }, t('继续追问', 'Follow up')) : null,
+          worktree && !worktree.removed ? h('button', { className: 'ah-btn text', type: 'button', onClick: loadDiff }, t('查看工作区改动', 'Worktree diff')) : null,
+          worktree && !worktree.removed ? h('button', { className: 'ah-btn text', type: 'button', onClick: removeWorktree }, t('清理工作区', 'Remove worktree')) : null,
           (task.summary || task.events?.length) ? h('details', { className: 'ah-details', style: { flexBasis: '100%' } },
             h('summary', null, t('查看执行记录', 'View execution record')),
             task.summary ? h('pre', { className: 'ah-pre' }, task.summary) : null,
@@ -1056,6 +1124,17 @@ window.__ModuleLoader__.load({
       const [extraArgs, setExtraArgs] = React.useState((agent.extraArgs || []).join('\n'))
       const [enabled, setEnabled] = React.useState(agent.enabled !== false)
       const [open, setOpen] = React.useState(false)
+      const [model, setModel] = React.useState(agent.model || '')
+      const [notes, setNotes] = React.useState(agent.dispatchNotes || '')
+      const [maxConcurrent, setMaxConcurrent] = React.useState(String(agent.maxConcurrent || 1))
+      const scoreTypes = ['coding', 'office', 'research', 'writing', 'general']
+      const [scores, setScores] = React.useState(() => Object.fromEntries(scoreTypes.map(type => [type, String(Math.round(((agent.typeScores?.[type] ?? 0) * 100)))])))
+      React.useEffect(() => {
+        setModel(agent.model || '')
+        setNotes(agent.dispatchNotes || '')
+        setMaxConcurrent(String(agent.maxConcurrent || 1))
+        setScores(Object.fromEntries(scoreTypes.map(type => [type, String(Math.round(((agent.typeScores?.[type] ?? 0) * 100)))])))
+      }, [agent.id, agent.model, agent.dispatchNotes, agent.maxConcurrent, JSON.stringify(agent.typeScores)])
       const status = statusInfo(agent.status, t)
       async function save() {
         const args = extraArgs.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
@@ -1064,6 +1143,18 @@ window.__ModuleLoader__.load({
       async function reset() {
         const result = await perform('resetAgentConfig', { agentId: agent.id }, () => t(`已恢复 ${agent.name} 的自动检测。`, `${agent.name} reset to auto-detection.`))
         if (result) { setExecutable(''); setExtraArgs(''); setEnabled(true) }
+      }
+      async function saveProfile() {
+        const typeScores = {}
+        for (const type of scoreTypes) {
+          const value = Number(scores[type])
+          if (Number.isFinite(value)) typeScores[type] = Math.max(0, Math.min(100, value))
+        }
+        await perform('saveAgentProfile', { agentId: agent.id, profile: { model: model.trim(), notes: notes.trim(), maxConcurrent: Number(maxConcurrent) || 1, typeScores } },
+          () => t(`已保存 ${agent.name} 的调度档案。`, `Dispatch profile saved for ${agent.name}.`))
+      }
+      async function resetProfile() {
+        await perform('resetAgentProfile', { agentId: agent.id }, () => t(`已恢复 ${agent.name} 的默认调度档案。`, `Dispatch profile reset for ${agent.name}.`))
       }
       return h('details', { className: 'ah-settings-card', open, onToggle: event => setOpen(event.currentTarget.open) },
         h('summary', null,
@@ -1085,6 +1176,24 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ah-actions' },
             h('button', { className: 'ah-btn primary', type: 'button', onClick: save }, t('保存并检测', 'Save and detect')),
             h('button', { className: 'ah-btn', type: 'button', onClick: reset }, t('恢复自动检测', 'Reset to auto-detect'))),
+          h('details', { className: 'ah-details' },
+            h('summary', null, t('调度档案：模型备注 / 并发 / 能力分 / 常驻说明', 'Dispatch profile: model / concurrency / capability / notes')),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: '7px', marginTop: '7px' } },
+              h('div', { className: 'ah-form-grid' },
+                h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('模型备注（仅展示）', 'Model note (display only)')),
+                  h('input', { className: 'ah-input', type: 'text', maxLength: 60, value: model, placeholder: t('例如：Opus 4.5 / GPT-5.2', 'e.g. Opus 4.5 / GPT-5.2'), onChange: event => setModel(event.target.value) })),
+                h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('并发任务数（1-4）', 'Concurrent tasks (1-4)')),
+                  h('input', { className: 'ah-input', type: 'number', min: 1, max: 4, step: 1, value: maxConcurrent, onChange: event => setMaxConcurrent(event.target.value) }))),
+              h('div', { className: 'ah-form-grid' },
+                ...scoreTypes.map(type => h('label', { className: 'ah-field', key: type },
+                  h('span', { className: 'ah-label' }, `${TYPE_LABELS[type][zh ? 0 : 1]}${t(' 能力分', ' score')}`),
+                  h('input', { className: 'ah-input', type: 'number', min: 0, max: 100, step: 5, value: scores[type] || '', onChange: event => setScores(previous => ({ ...previous, [type]: event.target.value })) })))),
+              h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('常驻调度说明（注入该 Agent 每次任务的开头）', 'Standing notes (prepended to every task for this agent)')),
+                h('textarea', { className: 'ah-textarea', style: { minHeight: '48px' }, value: notes, placeholder: t('例如：改动前先读 AGENTS.md；优先跑单元测试；回复用中文', 'e.g. read AGENTS.md first; run unit tests; reply in Chinese'), onChange: event => setNotes(event.target.value) })),
+              h('div', { className: 'ah-actions' },
+                h('button', { className: 'ah-btn primary', type: 'button', onClick: saveProfile }, t('保存调度档案', 'Save profile')),
+                h('button', { className: 'ah-btn', type: 'button', onClick: resetProfile }, t('恢复默认档案', 'Reset profile'))),
+              h('div', { className: 'ah-hint' }, t('并发数与能力分会立即影响路由和队列；模型备注仅用于推荐理由与展示，不会改变 CLI 实际模型；常驻说明只作为任务上下文注入。', 'Concurrency and capability scores affect routing and queueing immediately; the model note is display-only; standing notes are injected only as task context.')))),
           h('div', { className: 'ah-hint' }, t('参数按行传给子进程，不经过 shell。插件只沿用 CLI 自己的登录态，不保存密码或 API Key。', 'Arguments are passed line by line to the child process, without a shell. The plugin reuses the CLI’s own login and never stores passwords or API keys.')))
       )
     }
@@ -1149,12 +1258,12 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState(null)
       const [routing, setRouting] = React.useState(null)
       const [selectedAgentId, setSelectedAgentId] = React.useState('')
-      const [draft, setDraft] = React.useState({ prompt: '', title: '', taskType: 'auto', priority: 'balanced', mode: 'read-only', cwd: '' })
+      const [draft, setDraft] = React.useState({ prompt: '', title: '', taskType: 'auto', priority: 'balanced', mode: 'read-only', cwd: '', queue: true, fallback: true, isolate: 'auto' })
       const routeVersionRef = React.useRef(0)
 
       React.useEffect(() => {
         setTab('overview'); setBusy(''); setActionError(null); setNotice(null); setRouting(null); setSelectedAgentId('')
-        setDraft({ prompt: '', title: '', taskType: 'auto', priority: 'balanced', mode: 'read-only', cwd: '' })
+        setDraft({ prompt: '', title: '', taskType: 'auto', priority: 'balanced', mode: 'read-only', cwd: '', queue: true, fallback: true, isolate: 'auto' })
       }, [sessionId])
 
       React.useEffect(() => {
