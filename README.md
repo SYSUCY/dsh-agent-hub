@@ -2,7 +2,7 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.5.0（开源准备版，MIT）。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.6.0（开源准备版，MIT）。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
 
 ## 功能总览
 
@@ -11,18 +11,22 @@
 - **未检测到也能手动加**：支持添加自定义 CLI（无头可派发）或自定义桌面应用（仅打开/福利/手动额度），可随时删除。
 - **每日免费福利**：内置 WorkBuddy、Trae CN、Qoder、ZCode、**豆包** 的每日免费额度/签到福利；福利页逐个展示奖励说明、步骤与官方链接，支持**一键打开全部待领取入口**和本地「我已领取」标记。
 - **福利可配置可修改**：任何内置福利都能在页面里直接编辑标题/奖励/步骤/链接并一键恢复默认；没有内置福利的已勾选 Agent 也能手工添加每日福利，可删除。
+- **额度节奏与重置倒计时**：借鉴 CC Switch 的额度节奏（pace）设计，每个额度窗口都有一条「时间基准线」，并把消耗速度标成 宽裕 / 正常 / 偏快 / 极快；重置时间实时倒计时（每 30 秒刷新）。
+- **额度变化趋势与预估耗尽**：每次自动探测会在本机记一条额度采样（最多 96 条、最多 7 天），据此显示「近 1 小时消耗 X，按此速度约 N 小时后用尽」；遇到额度重置会自动以重置后的值为基准。
+- **额度提醒**：已勾选 Agent 额度 ≤ 15% 或已耗尽时，总览页顶部出现提醒条，页头摘要与 `agent_hub_status` 也会带 alerts，避免派发到没额度的 Agent。
+- **本地用量统计**：新增「用量」页签，只读聚合本机各 Agent 自己写入的会话日志（Claude Code / Codex / WorkBuddy / Qoder / DeepSeek Harness），展示今日与近 7 天 Token（输入/输出/缓存读）、请求次数，以及 WorkBuddy 积分、Qoder credits 消耗；另有 `agent_hub_usage` 工具。
 - **任务路由与派发**：四因子确定性评分（能力匹配、已知额度比例、当前负载、历史成功率），未知额度按中性值处理，不编造余额；支持只读/可写模式、超时与取消。
-- **DSH 对话工具**：`agent_hub_status`、`agent_hub_route`、`agent_hub_dispatch`、`agent_hub_cancel`、`agent_hub_set_quota`、`agent_hub_benefits`、`agent_hub_select_agents`。
+- **DSH 对话工具**：`agent_hub_status`、`agent_hub_usage`、`agent_hub_route`、`agent_hub_dispatch`、`agent_hub_cancel`、`agent_hub_set_quota`、`agent_hub_benefits`、`agent_hub_select_agents`。
 
 ## 入口
 
 - 会话右上角工具区 **Agent Hub** 图标按钮，点一下打开右侧边栏。
 - 右侧边栏「开始」页的 **Agent Hub** 卡片。
-- 面板页签：**总览 / 任务 / Agent 管理 / 福利 / 设置**。
+- 面板页签：**总览 / 任务 / Agent 管理 / 用量 / 福利 / 设置**。
 
 ## Agent 发现与勾选
 
-### 内置目录（14 个）
+### 内置目录（22 个）
 
 | Agent | 桌面端探测 | 无头派发 | 每日福利 |
 | --- | --- | --- | --- |
@@ -40,10 +44,18 @@
 | QClaw | 是 | 本版仅打开应用 | — |
 | Qworks | 是 | 本版仅打开应用 | — |
 | 豆包 | 是 | 仅桌面端，不支持自动派发 | 每日签到领额度（200/天，周一翻倍，30 天最高约 8800） |
+| Grok Build CLI | 配置目录 | 待适配（已识别 CLI） | — |
+| Pi | 配置目录 | 待适配（已识别 CLI） | — |
+| OpenClaw | 配置目录 | 待适配（已识别 CLI） | — |
+| Qwen Code | 配置目录 | 待适配（已识别 CLI） | — |
+| MiniMax Code | 配置目录 | 待适配（已识别 CLI） | — |
+| Antigravity | 配置目录 | 待适配（已识别 CLI） | — |
+| Hermes Agent | 配置目录 | 待适配（已识别 CLI） | — |
+| Oh My Pi | 配置目录 | 待适配（已识别 CLI） | — |
 
 - **桌面端 ≠ 可派发**：只有内置了无头 CLI 适配器的 Agent（Codex、Claude Code、WorkBuddy、Qoder、自定义 CLI）才会进入自动推荐；其余显示「仅桌面端」或「待连接 CLI」，仍可在「Agent 管理」里勾选、打开应用和手动校准额度。
 - **桌面发现**：不在目录里的 AI 桌面快捷方式会以 `extra-xxxx` 形式出现，仅支持打开应用；若它有 CLI，请用「添加自定义 CLI Agent」接入。
-- **配置目录痕迹**：即使 CLI 不在 PATH，只要本机存在对应配置目录（如 `~/.claude`、`~/.codex`、`~/.gemini`、`~/.qoder`、`~/.zcode`、`~/.workbuddy`、`~/.cursor`、`~/.copilot`、`~/.kimi`、`~/.opencode`）也会被识别为已安装候选，再由你决定是否勾选。
+- **配置目录痕迹**：即使 CLI 不在 PATH，只要本机存在对应配置目录（如 `~/.claude`、`~/.codex`、`~/.gemini`、`~/.qoder`、`~/.zcode`、`~/.workbuddy`、`~/.codebuddy`、`~/.cursor`、`~/.copilot`、`~/.kimi`、`~/.opencode`、`~/.trae`、`~/.grok`、`~/.pi`、`~/.openclaw`、`~/.qwen`、`~/.minimax`、`~/.hermes`、`~/.omp` 等）也会被识别为已安装候选，再由你决定是否勾选。
 - 探测失败或没有发现某 Agent 时，可点「重新扫描」；插件也会每 45 秒重新探测。
 
 ### 数据与选择
@@ -91,7 +103,25 @@
 
 - **手动校准**（所有 Agent）：填剩余、总额、单位、重置时间与备注；是快照，不随任务自动扣减，过期后不参与推荐；会覆盖自动探测结果。
 - **只读与隐私**：自动探测只读；凭据/令牌/本地握手 ticket 仅存在于单次进程内存中，不落盘、不写日志、不随快照返回。
+- **额度节奏（pace）**：对 5 小时 / 7 天 / 每日 / 每月窗口，用「已用百分比」对比「窗口已过时间百分比」，偏差 ±2 个点内为「正常」，慢 3 个点以上「宽裕」，快 3–19 个点「偏快」，快 20 个点以上「极快」；进度条上的竖线就是时间基准线。余额型额度（WorkBuddy）在已知周期结束时按 30 天周期估算节奏。
+- **额度趋势**：自动探测成功后在本机记录采样（值变化且间隔 ≥ 1 分钟，或隔 6 小时），界面显示近期消耗速度与预计耗尽时间；采样只存在 `state.json`，不上传。
 - 不抓取 WorkBuddy / Trae / Qoder / ZCode / 豆包 等客户端的私有签到或写接口。
+
+## 本地用量统计（借鉴 CC Switch 的会话用量解析）
+
+「用量」页签与 `agent_hub_usage` 工具读取各 Agent 自己写入本机的会话日志，只读聚合、不联网：
+
+| 来源 | 读取位置 | 统计内容 |
+| --- | --- | --- |
+| Claude Code | `~/.claude/projects/**/*.jsonl`（或 `CLAUDE_CONFIG_DIR`） | 输入 / 输出 / 缓存读 / 缓存写 Token、请求数 |
+| Codex | `~/.codex/sessions/**/*.jsonl`（或 `CODEX_HOME`） | 每个会话取最终累计 Token（输入扣除缓存命中） |
+| WorkBuddy | `~/.workbuddy/projects/**/*.jsonl` | Token、请求数，以及日志里的 `credit`（积分消耗） |
+| Qoder | `~/.qoder/projects/**/*.jsonl` | Token、请求数，以及日志里的 `credits` |
+| DeepSeek Harness | `~/.dsh/sessions/*/*/session.v4.jsonl(.zstd)`（或 `DSH_HOME`） | 输入 / 输出 / 缓存读 Token、请求数 |
+
+- 只统计**今天**与**最近 7 个自然日**（含今天）；扫描只读取最近改动过的文件（超过 48MB 的单文件会跳过并在扫描记录里标注），结果缓存 60 秒，单文件按 mtime+size 复用，不会每次全量重解析。
+- 没有这些日志的 Agent 不会伪造数字；日志里没有积分字段的 Agent 积分显示 0。
+- 数字用于比较趋势，不等于官方账单。
 
 > 借鉴说明：本插件学习了本机 CC Switch 的发现与只读计量思路（多 Agent 清单 + 配置目录扫描 + 沿用官方登录态/WBIPC 查询官方 usage 接口），但**不修改**任何第三方客户端的配置/凭据，也不做 provider 切换或代理。
 
@@ -99,7 +129,8 @@
 
 | 工具 | 作用 |
 | --- | --- |
-| `agent_hub_status` | 查看已勾选 Agent 的状态、额度、福利、任务，以及未勾选的已安装 Agent |
+| `agent_hub_status` | 查看已勾选 Agent 的状态、额度（含节奏 pace / 趋势 trend）、额度提醒 alerts、今日/近 7 天用量 usage、福利、任务，以及未勾选的已安装 Agent |
+| `agent_hub_usage` | 读取本机会话日志，返回今日与近 7 天各 Agent 的 Token、请求数、积分 / credits 消耗 |
 | `agent_hub_route` | 只推荐不执行：返回排序、得分与理由 |
 | `agent_hub_dispatch` | 派发给推荐或指定 Agent（默认只读） |
 | `agent_hub_cancel` | 取消插件派发的运行中任务 |
@@ -113,7 +144,8 @@
 - 每个 Agent 同一时刻只运行 1 个插件派发任务；不同 Agent 可并行。只读/可写参数只是传给 CLI 的指令，真正限制由该 CLI 执行。
 - 最多保留 80 条任务记录（每条摘要上限 8000 字符）；不会读你已有的会话内容，也不会 attach 到桌面端已打开的会话。
 - 探测依赖已安装痕迹（注册表/快捷方式/PATH/常见目录），**不保证发现所有软件**；macOS 仅覆盖部分常见安装路径且未实测。
-- 桌面发现类应用与 ZCode/Cursor/QClaw/Qworks/豆包 目前不支持无头派发；Gemini CLI / Kimi CLI / GitHub Copilot CLI / OpenCode 已能识别但本版尚未内置无头适配器（状态为「待适配 CLI」）；如需派发请用自定义 CLI 或等后续适配。
+- 桌面发现类应用与 ZCode/Cursor/QClaw/Qworks/豆包 目前不支持无头派发；Gemini CLI / Kimi CLI / GitHub Copilot CLI / OpenCode / Grok Build / Pi / OpenClaw / Qwen Code / MiniMax Code / Antigravity / Hermes / Oh My Pi 已能识别但本版尚未内置无头适配器（状态为「待适配 CLI」）；如需派发请用自定义 CLI 或等后续适配。
+- 用量统计只覆盖已实现解析器的 5 家（Claude Code / Codex / WorkBuddy / Qoder / DSH）；Gemini、Kimi、Copilot 等暂无本地用量解析。
 
 ## 安装与开发
 

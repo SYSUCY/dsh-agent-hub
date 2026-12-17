@@ -21,6 +21,8 @@ import { detectEnvironment } from './detect.js'
 import { probeCodexRateLimits } from './codex-probe.js'
 import { probeClaudeUsage } from './quota-probes.js'
 import { probeWorkBuddyQuota, probeQoderUsage, probeZhipuQuota, probeKimiQuota } from './agent-quota-probes.js'
+import { computeBalancePace, computeQuotaPace, computeQuotaTrend } from './quota-pace.js'
+import { collectUsageStats, compactUsageStats } from './usage-stats.js'
 
 export class UserError extends Error {
   constructor(message, code = 'user_error') {
@@ -71,6 +73,7 @@ function defaultState() {
     benefitConfig: {},
     selection: { configured: false, selectedIds: [], knownIds: [] },
     customAgents: [],
+    quotaHistory: {},
   }
 }
 
@@ -116,6 +119,18 @@ function normalizeState(raw) {
       }
     }
   }
+  const quotaHistory = {}
+  if (raw.quotaHistory && typeof raw.quotaHistory === 'object') {
+    for (const [agentId, list] of Object.entries(raw.quotaHistory)) {
+      if (!Array.isArray(list)) continue
+      const samples = list
+        .filter(item => item && typeof item === 'object' && Number.isFinite(Number(item.t)) && Number.isFinite(Number(item.value)))
+        .map(item => ({ t: Number(item.t), value: Number(item.value) }))
+        .sort((a, b) => a.t - b.t)
+        .slice(-96)
+      if (samples.length) quotaHistory[agentId] = samples
+    }
+  }
   return {
     ...base,
     version: 2,
@@ -132,6 +147,7 @@ function normalizeState(raw) {
       knownIds,
     },
     customAgents,
+    quotaHistory,
   }
 }
 
@@ -214,6 +230,8 @@ export class AgentHubService {
     this.autoQuotas = {}
     this.probeStates = {}
     this.probePromise = null
+    this.usageCache = null
+    this.usagePromise = null
     this.persistTimer = null
     this.disposed = false
     this.taskTimeoutMs = Number(options.taskTimeoutMs ?? process.env.AGENT_HUB_TASK_TIMEOUT_MS) || DEFAULT_TASK_TIMEOUT_MS
@@ -392,8 +410,59 @@ export class AgentHubService {
           }
         }
       }
+      this._recordQuotaSamples()
     })().finally(() => { this.probePromise = null })
     return this.probePromise
+  }
+
+  /**
+   * Append a timestamped sample of each auto-probed quota so the UI can show
+   * burn rate / ETA ("按近 1 小时速度约 N 小时后耗尽"). Samples are only added
+   * when the value changes and at most once a minute; history is capped.
+   */
+  _recordQuotaSamples() {
+    const t = now()
+    let changed = false
+    for (const [agentId, result] of Object.entries(this.autoQuotas)) {
+      if (!result || typeof result !== 'object' || result.ok === false) continue
+      let value = null
+      if (result.kind === 'balance') value = Number(result.remaining)
+      else if (Array.isArray(result.windows) && result.windows.length) value = Number((result.primary || result.windows[0])?.remainingPercent)
+      if (!Number.isFinite(value)) continue
+      const list = Array.isArray(this.state.quotaHistory[agentId]) ? this.state.quotaHistory[agentId] : []
+      const last = list[list.length - 1]
+      const due = !last
+        || (t - last.t >= 60_000 && Math.abs(last.value - value) > 1e-6)
+        || t - last.t >= 6 * 60 * 60 * 1000
+      if (!due) continue
+      list.push({ t, value: Math.round(value * 100) / 100 })
+      const cutoff = t - 7 * 24 * 60 * 60 * 1000
+      this.state.quotaHistory[agentId] = list
+        .filter(item => item && Number.isFinite(item.t) && Number.isFinite(item.value) && item.t >= cutoff)
+        .slice(-96)
+      changed = true
+    }
+    if (changed) this._persistSoon(1200)
+  }
+
+  _trendFor(agentId, unit) {
+    return computeQuotaTrend(this.state.quotaHistory?.[agentId], { unit, nowMs: now() })
+  }
+
+  async _ensureUsage(force = false) {
+    if (this.usageCache && !force && now() - this.usageCache.generatedAt < 60_000) return this.usageCache
+    if (this.usagePromise) return this.usagePromise
+    this.usagePromise = collectUsageStats({ force })
+      .then(stats => {
+        this.usageCache = stats
+        return stats
+      })
+      .catch(error => {
+        this.ctx.logger?.warn?.('agent-hub: usage stats failed', error)
+        return this.usageCache
+      })
+      .finally(() => { this.usagePromise = null })
+    return this.usagePromise
   }
 
   _taskStats(agentId) {
@@ -450,12 +519,31 @@ export class AgentHubService {
           isPaid: Boolean(autoProbe.isPaid),
           fromCache: Boolean(autoProbe.fromCache),
           sourceLabel: autoProbe.sourceLabel || '官方只读',
+          pace: computeBalancePace({
+            remaining: autoProbe.remaining,
+            total: autoProbe.total,
+            resetsAt: autoProbe.resetAt ?? null,
+            nowMs: now(),
+            queriedAt: autoProbe.updatedAt ?? null,
+          }),
+          trend: this._trendFor(agentId, autoProbe.unit || '积分'),
         }
       }
       if (Array.isArray(autoProbe.windows) && autoProbe.windows.length) {
         const primary = autoProbe.primary || autoProbe.windows[0]
         const exhausted = Boolean(autoProbe.rateLimitReachedType) || !primary || primary.remainingPercent <= 0
         const creditsDepleted = autoProbe.credits && autoProbe.credits.hasCredits === false && autoProbe.credits.unlimited !== true
+        const windows = autoProbe.windows.map(item => ({
+          ...item,
+          pace: computeQuotaPace({
+            remainingPercent: item.remainingPercent,
+            utilizationPercent: item.utilizationPercent,
+            resetsAt: item.resetsAt,
+            windowDurationMins: item.windowDurationMins,
+            nowMs: now(),
+            queriedAt: autoProbe.updatedAt ?? null,
+          }),
+        }))
         return {
           kind: 'auto',
           remaining: null,
@@ -467,7 +555,9 @@ export class AgentHubService {
           resetAt: primary?.resetsAt ?? null,
           note: '',
           updatedAt: autoProbe.updatedAt,
-          windows: autoProbe.windows,
+          windows,
+          pace: windows[0]?.pace ?? null,
+          trend: this._trendFor(agentId, '%'),
           planType: autoProbe.planType,
           credits: autoProbe.credits,
           rateLimitReachedType: autoProbe.rateLimitReachedType,
@@ -755,12 +845,14 @@ export class AgentHubService {
     const force = options.force === true
     const detection = await this._ensureDetection(force)
     await this._refreshAutoQuotas(force, detection)
+    const usage = await this._ensureUsage(force)
     const allAgents = this._buildAllAgents(detection)
     const agents = allAgents.filter(agent => agent.selected)
     const tasks = this.state.tasks.slice(0, 60).map(summarizeTask)
     const benefits = this._buildBenefits(agents)
     const running = tasks.filter(task => task.status === 'running').length
     const quotaGroups = {}
+    const alerts = []
     for (const agent of agents) {
       if (agent.quota && agent.quota.kind === 'manual' && agent.quota.total > 0 && !agent.quota.expired) {
         const unit = agent.quota.unit || agent.defaultUnit || '单位'
@@ -770,7 +862,15 @@ export class AgentHubService {
         group.agents++
         quotaGroups[unit] = group
       }
+      if (agent.quotaKnown && typeof agent.primaryQuotaPercent === 'number') {
+        if (agent.quotaExhausted) {
+          alerts.push({ type: 'exhausted', agentId: agent.id, agentName: agent.name, percent: agent.primaryQuotaPercent, unit: agent.quota.unit || '' })
+        } else if (agent.primaryQuotaPercent <= 15) {
+          alerts.push({ type: 'low-quota', agentId: agent.id, agentName: agent.name, percent: agent.primaryQuotaPercent, unit: agent.quota.unit || '' })
+        }
+      }
     }
+    const usageTotals = usage?.totals || null
     return {
       version: 2,
       now: now(),
@@ -788,6 +888,8 @@ export class AgentHubService {
       },
       tasks,
       benefits,
+      alerts,
+      usage: usage ? compactUsageStats(usage) : null,
       summary: {
         totalAgents: agents.length,
         selectedAgents: agents.length,
@@ -800,6 +902,12 @@ export class AgentHubService {
         dailyBenefitAgents: allAgents.filter(agent => agent.benefit && agent.installed).length,
         runningTasks: running,
         calibratedAgents: agents.filter(agent => agent.quotaKnown).length,
+        lowQuotaAgents: agents.filter(agent => agent.quotaKnown && !agent.quotaExhausted && agent.primaryQuotaPercent <= 15).length,
+        exhaustedAgents: agents.filter(agent => agent.quotaExhausted).length,
+        alerts: alerts.length,
+        todayTokens: usageTotals?.today?.total ?? 0,
+        weekTokens: usageTotals?.week?.total ?? 0,
+        todayCredits: usageTotals?.today?.credits ?? 0,
         benefitsTotal: benefits.length,
         benefitsClaimed: benefits.filter(item => item.claimed).length,
         benefitsOpened: benefits.filter(item => item.openedAt).length,
@@ -812,6 +920,11 @@ export class AgentHubService {
         maxCustomAgents: MAX_CUSTOM_AGENTS,
       },
     }
+  }
+
+  async getUsage(sessionId, options = {}) {
+    const stats = await this._ensureUsage(options.force === true)
+    return stats ? compactUsageStats(stats) : { today: localDateKey(), totals: null, agents: [], note: '暂时无法统计本机会话日志。' }
   }
 
   async route(sessionId, input) {
@@ -1424,6 +1537,9 @@ export class AgentHubService {
           exhausted: agent.quota.exhausted,
           expired: Boolean(agent.quota.expired),
           sourceLabel: agent.quota.sourceLabel,
+          planName: agent.quota.planName || null,
+          pace: agent.quota.pace || null,
+          trend: agent.quota.trend || null,
           windows: agent.quota.windows,
         } : null,
         quotaProbe: agent.quotaProbe,
@@ -1444,6 +1560,8 @@ export class AgentHubService {
         dailyBenefit: agent.benefit ? agent.benefit.title : null,
       })),
       benefits: snapshot.benefits,
+      alerts: snapshot.alerts || [],
+      usage: snapshot.usage || null,
     }
     if (includeTasks) {
       result.tasks = snapshot.tasks.slice(0, 20).map(task => ({

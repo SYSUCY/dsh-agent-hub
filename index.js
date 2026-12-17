@@ -48,7 +48,7 @@ function registerTools(ctx, service) {
   const definitions = [
     makeTool({
       name: 'agent_hub_status',
-      description: '查看本机 Agent 的发现与勾选情况、已启用 Agent 的连接状态、额度（手动校准或官方只读）、最近任务执行情况与每日免费福利。只读，不会启动或取消任务。未勾选的已安装 Agent 会列在 unselectedAgents 中。',
+      description: '查看本机 Agent 的发现与勾选情况、已启用 Agent 的连接状态、额度（手动校准或官方只读，含消耗节奏 pace 与趋势 trend）、额度预警 alerts（不足 15% 或已耗尽）、今日/近 7 天本地用量 usage、最近任务执行情况与每日免费福利。只读，不会启动或取消任务。未勾选的已安装 Agent 会列在 unselectedAgents 中。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -61,6 +61,18 @@ function registerTools(ctx, service) {
         const snapshot = await service.getSnapshot(sessionIdOf(exec))
         return service.compactStatus(snapshot, args.includeTasks !== false, args.includeLogs === true)
       },
+    }),
+    makeTool({
+      name: 'agent_hub_usage',
+      description: '读取本机各 Agent 自己写入的本地会话日志（Claude Code、Codex、WorkBuddy、Qoder、DeepSeek Harness），统计今日与近 7 天的 Token 消耗（输入/输出/缓存）、请求次数，以及 WorkBuddy 积分和 Qoder credits 消耗。只读、离线聚合，不联网、不调用任何接口。用于回答“今天各 Agent 用了多少”“哪个 Agent 最费额度”。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          refresh: { type: 'boolean', description: 'true 时忽略 60 秒缓存重新扫描（默认 false）。' },
+        },
+      },
+      run: async (args, exec) => service.getUsage(sessionIdOf(exec), { force: args.refresh === true }),
     }),
     makeTool({
       name: 'agent_hub_select_agents',

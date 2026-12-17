@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent Hub · Multi-agent workbench",
-    "description": "Discovers 14 built-in local agent types plus desktop shortcuts and lets users pick the ones they use. Read-only quota probes for Codex, Claude Code, WorkBuddy (official credits via local IPC), Qoder (official usage or desktop cache), ZCode/Zhipu Coding Plan and Kimi, with manual calibration for the rest; ships 5 daily perks (WorkBuddy/Trae/Qoder/ZCode/Doubao) with one-click opening of official claim entries, and lets users edit perks or add/remove agents. Never auto-claims, invents balances or stores tokens."
+    "description": "Discovers 22 built-in local agent types plus desktop shortcuts and lets users pick the ones they use. Read-only official quota probes (Codex, Claude Code, WorkBuddy, Qoder, ZCode/Zhipu Coding Plan, Kimi) with burn-rate pace, reset countdowns, trend and ETA, and low-quota alerts; aggregates local session logs of Claude Code / Codex / WorkBuddy / Qoder / DSH for today and 7-day tokens, requests and credits; ships 5 daily perks (WorkBuddy/Trae/Qoder/ZCode/Doubao) with one-click opening of official claim entries, and lets users edit perks or add/remove agents. Never auto-claims, invents balances or stores tokens."
   }
 }

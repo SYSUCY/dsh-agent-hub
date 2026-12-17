@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent Hub · 多 Agent 调度台",
-    "description": "自动发现本机已安装的 14 类 Agent 与桌面快捷方式，由用户勾选常用项；只读读取官方额度：Codex、Claude Code、WorkBuddy（本地 IPC 官方积分）、Qoder（官方用量/桌面端缓存）、ZCode 智谱 Coding Plan、Kimi，其余支持手动校准；内置 5 个每日免费福利（WorkBuddy/Trae/Qoder/ZCode/豆包）与一键打开官方入口，福利与 Agent 均可自行增删修改。不自动代签、不编造余额、不保存 token。"
+    "description": "自动发现本机已安装的 22 类 Agent 与桌面快捷方式，由用户勾选常用项；只读读取官方额度（Codex、Claude Code、WorkBuddy、Qoder、ZCode 智谱 Coding Plan、Kimi），显示额度消耗节奏、重置倒计时、变化趋势与预计耗尽时间，低于 15% 或耗尽时提醒；聚合本机 Claude Code / Codex / WorkBuddy / Qoder / DSH 会话日志统计今日与近 7 天 Token、请求数和积分消耗；内置 5 个每日免费福利（WorkBuddy/Trae/Qoder/ZCode/豆包）与一键打开官方入口，福利与 Agent 均可自行增删修改。不自动代签、不编造余额、不保存 token。"
   }
 }

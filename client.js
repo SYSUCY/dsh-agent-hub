@@ -155,6 +155,26 @@ window.__ModuleLoader__.load({
 .ah-manage-row .ah-avatar{width:26px;height:26px;border-radius:8px;font-size:10px}
 .ah-onboard{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 4%,var(--dsw-alias-bg-layer-1))}
 .ah-loader{display:flex;align-items:center;justify-content:center;height:120px;color:var(--dsw-alias-label-secondary);font-size:12px}
+.ah-bar{position:relative}
+.ah-bar.marker{overflow:visible}
+.ah-bar-mark{position:absolute;top:-2px;bottom:-2px;width:2px;margin-left:-1px;border-radius:1px;background:var(--dsw-alias-label-secondary);opacity:.72;z-index:1}
+.ah-pace{display:inline-flex;align-items:center;border-radius:4px;padding:0 4px;font-size:10px;line-height:15px;font-weight:600;white-space:nowrap}
+.ah-pace.behind,.ah-pace.on_pace{color:var(--dsw-alias-state-success-primary);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,transparent)}
+.ah-pace.ahead{color:var(--dsw-alias-state-warn-primary);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 13%,transparent)}
+.ah-pace.fast{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent)}
+.ah-window-list{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+.ah-window{border:1px solid var(--dsw-alias-border-l1);border-radius:7px;padding:6px 7px;display:flex;flex-direction:column;gap:4px;background:var(--dsw-alias-bg-base)}
+.ah-window-head{display:flex;align-items:baseline;gap:6px;justify-content:space-between;min-width:0}
+.ah-window-label{font-size:11.5px;font-weight:600;white-space:nowrap}
+.ah-window-meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:10.5px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.ah-usage-row{display:flex;align-items:center;gap:8px;padding:1px 0}
+.ah-usage-name{flex:1;min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ah-usage-num{font-size:11.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ah-alert{border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 30%,var(--dsw-alias-border-l1));border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 5%,var(--dsw-alias-bg-layer-1));padding:9px 11px;display:flex;flex-direction:column;gap:5px}
+.ah-alert-item{display:flex;align-items:baseline;gap:6px;font-size:11.5px;line-height:1.45;min-width:0}
+.ah-alert-item strong{font-weight:650}
+.ah-alert-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-error-primary);display:inline-block}
+.ah-alert-item.low .ah-alert-dot{background:var(--dsw-alias-state-warn-primary)}
 .ah-tabpanel:focus{outline:none}
 @media(max-width:340px){.ah-form-grid{grid-template-columns:1fr}.ah-stats{grid-template-columns:1fr 1fr}}
 @media(prefers-reduced-motion:reduce){.ah-bar>span{transition:none}}
@@ -300,6 +320,49 @@ window.__ModuleLoader__.load({
       return zh ? `${fmtDateTime(time, true)} 重置` : `resets ${fmtDateTime(time, false)}`
     }
 
+    function fmtTokens(value) {
+      const n = Number(value) || 0
+      if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`
+      if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M`
+      if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e5 ? 0 : 1)}K`
+      return String(Math.round(n))
+    }
+
+    function fmtHours(hours) {
+      const value = Number(hours)
+      if (!Number.isFinite(value) || value <= 0) return ''
+      if (value < 1) return `${Math.max(1, Math.round(value * 60))} 分钟`
+      if (value < 48) return `${value < 10 ? value.toFixed(1) : Math.round(value)} 小时`
+      return `${Math.round(value / 24)} 天`
+    }
+
+    function paceLabel(status, t) {
+      if (status === 'behind') return t('宽裕', 'Roomy')
+      if (status === 'ahead') return t('偏快', 'Ahead')
+      if (status === 'fast') return t('极快', 'Fast')
+      return t('正常', 'On pace')
+    }
+
+    function PaceBadge({ pace, zh, t }) {
+      if (!pace || !pace.status) return null
+      const hint = zh
+        ? `已用 ${Math.round(pace.usedPercent)}%，时间进度 ${pace.elapsedRounded}%；${pace.deltaPercent > 0 ? '比时间进度快' : pace.deltaPercent < 0 ? '比时间进度慢' : '与时间进度持平'} ${Math.abs(pace.deltaPercent)} 个百分点`
+        : `Used ${Math.round(pace.usedPercent)}% vs ${pace.elapsedRounded}% of the window elapsed`
+      return h('span', { className: `ah-pace ${pace.status}`, title: hint, 'data-pace': pace.status }, paceLabel(pace.status, t))
+    }
+
+    function trendText(trend, zh, t) {
+      if (!trend || typeof trend.perHour !== 'number') return ''
+      const drop = trend.drop
+      const unit = trend.unit || ''
+      const eta = trend.etaHours ? fmtHours(trend.etaHours) : ''
+      const span = fmtHours(trend.hours) || t('近期', 'recently')
+      if (zh) {
+        return `近 ${span}消耗 ${drop}${unit}${eta ? `，按此速度约 ${eta}后用尽` : ''}`
+      }
+      return `${drop}${unit} used in the last ${span}${eta ? `; at this rate it lasts about ${eta}` : ''}`
+    }
+
     function toLocalInput(iso) {
       if (!iso) return ''
       const date = new Date(iso)
@@ -340,11 +403,14 @@ window.__ModuleLoader__.load({
       return Boolean(agent.enabled !== false && agent.runnable && agent.runningCount === 0 && !agent.quotaExhausted)
     }
 
-    function Bar({ percent, label }) {
+    function Bar({ percent, label, marker = null }) {
       const value = Math.max(0, Math.min(100, Number(percent) || 0))
       const tone = value <= 15 ? ' low' : value <= 35 ? ' mid' : ''
-      return h('div', { className: `ah-bar${tone}`, role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(value) },
-        h('span', { style: { width: `${value}%` } }))
+      const hasMarker = typeof marker === 'number' && Number.isFinite(marker)
+      const markerValue = hasMarker ? Math.max(0, Math.min(100, marker)) : 0
+      return h('div', { className: `ah-bar${tone}${hasMarker ? ' marker' : ''}`, role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(value) },
+        h('span', { style: { width: `${value}%` } }),
+        hasMarker ? h('i', { className: 'ah-bar-mark', style: { left: `${markerValue}%` }, title: label }) : null)
     }
 
     function QuotaEditor({ agent, zh, t, perform, onClose }) {
@@ -383,9 +449,16 @@ window.__ModuleLoader__.load({
         h('div', { className: 'ah-hint' }, t('仅保存在本机。手动额度是快照，所有额度都不会随任务自动扣减；请按实际账户余额校准。', 'Stored locally only. Manual quota is a snapshot; no quota is auto-decremented by tasks. Calibrate against the real account.')))
     }
 
-    function QuotaBlock({ agent, zh, t, perform }) {
+    function QuotaBlock({ agent, usageRow, zh, t, perform }) {
       const [editing, setEditing] = React.useState(false)
+      const [, setTick] = React.useState(0)
       const quota = agent.quota
+      const resetAt = quota?.resetAt || quota?.windows?.[0]?.resetsAt || null
+      React.useEffect(() => {
+        if (!resetAt) return undefined
+        const timer = setInterval(() => setTick(value => value + 1), 30000)
+        return () => clearInterval(timer)
+      }, [resetAt])
       const parts = []
       if (quota) {
         if (quota.kind === 'manual') {
@@ -403,8 +476,9 @@ window.__ModuleLoader__.load({
             : t(`剩余 ${num(quota.remaining)} / ${num(quota.total)} ${unit}`, `${num(quota.remaining)} / ${num(quota.total)} ${unit} left`)
           parts.push(h('div', { className: 'ah-quota-line', key: 'main' },
             h('span', { className: 'ah-quota-main' }, mainText),
-            h('span', { className: 'ah-quota-side' }, unlimited || typeof quota.percent !== 'number' ? '' : `${Math.round(quota.percent)}%`)))
-          if (!unlimited) parts.push(h('div', { key: 'bar' }, h(Bar, { percent: quota.percent, label: t(`${agent.name} 剩余额度`, `${agent.name} remaining quota`) })))
+            h('span', { className: 'ah-quota-side' }, unlimited || typeof quota.percent !== 'number' ? '' : `${Math.round(quota.percent)}%`,
+              quota.pace ? ' ' : null, quota.pace ? h(PaceBadge, { pace: quota.pace, zh, t }) : null)))
+          if (!unlimited) parts.push(h('div', { key: 'bar' }, h(Bar, { percent: quota.percent, label: t(`${agent.name} 剩余额度`, `${agent.name} remaining quota`), marker: quota.pace?.markerPercent ?? null })))
           const meta = [
             quota.sourceLabel || t('官方只读', 'Official, read-only'),
             quota.planName || null,
@@ -412,19 +486,29 @@ window.__ModuleLoader__.load({
             quota.updatedAt ? fmtAge(quota.updatedAt, zh) : null,
           ].filter(Boolean).join(' · ')
           parts.push(h('div', { className: 'ah-quota-meta', key: 'meta' }, meta))
-        } else if (quota.kind === 'auto' && quota.windows?.length) {
-          const first = quota.windows[0]
-          const labelOf = item => zh ? (item.label || item.labelEn || '') : (item.labelEn || item.label || '')
-          parts.push(h('div', { className: 'ah-quota-line', key: 'main' },
-            h('span', { className: 'ah-quota-main' }, t(`${labelOf(first)}剩余 ${Math.round(quota.primaryQuotaPercent)}%`, `${labelOf(first)}: ${Math.round(quota.primaryQuotaPercent)}% left`)),
-            h('span', { className: 'ah-quota-side' }, quota.planType || '')))
-          parts.push(h('div', { key: 'bar' }, h(Bar, { percent: quota.primaryQuotaPercent, label: t(`${agent.name} 剩余额度`, `${agent.name} remaining quota`) })))
-          const meta = [quota.sourceLabel || t('官方只读', 'Official, read-only'), quota.resetAt ? fmtReset(quota.resetAt, zh) : null].filter(Boolean).join(' · ')
-          parts.push(h('div', { className: 'ah-quota-meta', key: 'meta' }, meta))
-          if (quota.windows.length > 1) {
-            parts.push(h('div', { className: 'ah-quota-meta', key: 'win' },
-              quota.windows.slice(1).map(item => `${labelOf(item)} ${Math.round(item.remainingPercent)}%`).join(' · ')))
+          const trend = trendText(quota.trend, zh, t)
+          if (trend) parts.push(h('div', { className: 'ah-quota-meta', key: 'trend' }, `${t('消耗趋势', 'Burn rate')}：${trend}`))
+          if (usageRow && usageRow.today && (usageRow.today.credits > 0 || usageRow.today.requests > 0)) {
+            const creditText = usageRow.today.credits > 0 ? t(` · 积分 ${usageRow.today.credits}`, ` · ${usageRow.today.credits} credits`) : ''
+            parts.push(h('div', { className: 'ah-quota-meta', key: 'usage' },
+              t(`今日本地日志：${usageRow.today.requests} 次请求${creditText}`, `Today (local logs): ${usageRow.today.requests} requests${creditText}`)))
           }
+        } else if (quota.kind === 'auto' && quota.windows?.length) {
+          const labelOf = item => zh ? (item.label || item.labelEn || '') : (item.labelEn || item.label || '')
+          parts.push(h('div', { className: 'ah-window-list', key: 'windows' },
+            ...quota.windows.map((item, index) => h('div', { className: 'ah-window', key: item.key || index },
+              h('div', { className: 'ah-window-head' },
+                h('span', { className: 'ah-window-label' }, labelOf(item)),
+                h('span', { className: 'ah-window-meta' },
+                  h('span', null, t(`剩余 ${Math.round(item.remainingPercent)}%`, `${Math.round(item.remainingPercent)}% left`)),
+                  h(PaceBadge, { pace: item.pace, zh, t }))),
+              h(Bar, { percent: item.remainingPercent, label: t(`${agent.name} ${labelOf(item)}剩余额度`, `${agent.name} ${labelOf(item)} remaining quota`), marker: item.pace?.markerPercent ?? null }),
+              h('div', { className: 'ah-window-meta' },
+                item.resetsAt ? h('span', null, fmtReset(item.resetsAt, zh)) : null,
+                index === 0 && quota.planType ? h('span', null, quota.planType) : null,
+                index === 0 && quota.sourceLabel ? h('span', null, quota.sourceLabel) : null)))))
+          const trend = trendText(quota.trend, zh, t)
+          if (trend) parts.push(h('div', { className: 'ah-quota-meta', key: 'trend' }, `${t('消耗趋势', 'Burn rate')}：${trend}`))
         }
         if (quota.exhausted) parts.push(h('div', { className: 'ah-quota-meta', key: 'ex', style: { color: 'var(--dsw-alias-state-error-primary)' } }, t('额度已耗尽，自动推荐会避开这个 Agent。', 'Quota exhausted; auto-routing avoids this agent.')))
         if (quota.expired) parts.push(h('div', { className: 'ah-quota-meta', key: 'expired', style: { color: 'var(--dsw-alias-state-warn-primary)' } }, t('这份校准已过重置时间，请重新校准；自动推荐暂不采用旧额度。', 'This calibration is past its reset time. Recalibrate; auto-routing ignores the stale value.')))
@@ -444,7 +528,7 @@ window.__ModuleLoader__.load({
         editing ? h(QuotaEditor, { agent, zh, t, perform, onClose: () => setEditing(false) }) : null)
     }
 
-    function AgentCard({ agent, tasks, zh, t, setTab, setSelectedAgentId, perform, setNotice }) {
+    function AgentCard({ agent, tasks, usageRow, zh, t, setTab, setSelectedAgentId, perform, setNotice }) {
       const status = statusInfo(agent.status, t)
       const runningTask = tasks.find(task => task.agentId === agent.id && task.status === 'running')
       const assignable = canTake(agent)
@@ -471,7 +555,7 @@ window.__ModuleLoader__.load({
         !runningTask && agent.lastTask && Date.now() - (agent.lastTask.endedAt || 0) < 86_400_000
           ? h('div', { className: 'ah-quota-meta' }, t(`上次：${clip(agent.lastTask.title, 34)} · ${taskStatusInfo(agent.lastTask.status, t).label}`, `Last: ${clip(agent.lastTask.title, 34)} · ${taskStatusInfo(agent.lastTask.status, t).label}`))
           : null,
-        h(QuotaBlock, { agent, zh, t, perform }),
+        h(QuotaBlock, { agent, usageRow, zh, t, perform }),
         agent.connectionError ? h('div', { className: 'ah-task-error' }, agent.connectionError) : null,
         (agent.status === 'needs-cli' || agent.status === 'desktop-only' || agent.status === 'needs-adapter')
           ? h('div', { className: 'ah-hint' }, zh ? agent.cliHint : (agent.cliHintEn || agent.cliHint))
@@ -486,6 +570,10 @@ window.__ModuleLoader__.load({
     function OverviewTab({ data, zh, t, setTab, setSelectedAgentId, perform, setNotice }) {
       const summary = data.summary
       const configured = data.selection?.configured === true
+      const alerts = data.alerts || []
+      const usageByAgent = {}
+      for (const row of data.usage?.agents || []) usageByAgent[row.agentId] = row
+      const usageTotals = data.usage?.totals || null
       const stats = [
         [t('当前可接单', 'Available now'), `${summary.availableAgents ?? summary.connectedAgents}`, `/ ${summary.totalAgents}`],
         [t('运行中', 'Running'), `${summary.runningTasks}`, t('个任务', 'tasks')],
@@ -495,6 +583,22 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'ah-stack' },
         h('div', { className: 'ah-stats' }, ...stats.map(([label, value, suffix]) =>
           h('div', { className: 'ah-stat', key: label }, h('div', { className: 'ah-stat-label' }, label), h('div', { className: 'ah-stat-value' }, value, ' ', h('small', null, suffix))))),
+        alerts.length ? h('div', { className: 'ah-alert', role: 'status', 'data-alerts': alerts.length },
+          h('div', { className: 'ah-section-title', style: { margin: 0 } }, t('额度提醒', 'Quota alerts'), h('small', null, t('低于 15% 或已耗尽', 'below 15% or exhausted'))),
+          ...alerts.slice(0, 6).map(alert => h('div', { className: `ah-alert-item${alert.type === 'low-quota' ? ' low' : ''}`, key: alert.agentId },
+            h('i', { className: 'ah-alert-dot', 'aria-hidden': true }),
+            alert.type === 'exhausted'
+              ? h('span', null, h('strong', null, alert.agentName), ' ', t('额度已耗尽，自动推荐会避开它', 'quota exhausted; auto-routing avoids it'))
+              : h('span', null, h('strong', null, alert.agentName), ' ', t(`仅剩 ${Math.round(alert.percent)}%，注意省着用`, `only ${Math.round(alert.percent)}% left`)))),
+          alerts.length > 6 ? h('div', { className: 'ah-hint' }, t(`另有 ${alerts.length - 6} 项`, `${alerts.length - 6} more`)) : null) : null,
+        usageTotals && (usageTotals.today.requests > 0 || usageTotals.week.requests > 0) ? h('div', { className: 'ah-card' },
+          h('div', { className: 'ah-section-title' }, t('今日用量', 'Today’s usage'), h('small', null, t('来自本机会话日志', 'from local session logs'))),
+          h('div', { className: 'ah-quota-line' },
+            h('span', { className: 'ah-quota-main' }, t(`Token ${fmtTokens(usageTotals.today.total)}`, `Tokens ${fmtTokens(usageTotals.today.total)}`)),
+            h('span', { className: 'ah-quota-side' }, t(`近 7 天 ${fmtTokens(usageTotals.week.total)}`, `${fmtTokens(usageTotals.week.total)} in 7 days`))),
+          usageTotals.today.credits > 0 ? h('div', { className: 'ah-quota-meta' }, t(`今日日志记录的积分 / credits 消耗：${usageTotals.today.credits}`, `Points / credits recorded today: ${usageTotals.today.credits}`)) : null,
+          h('div', { className: 'ah-actions' },
+            h('button', { className: 'ah-btn text', type: 'button', onClick: () => setTab('usage') }, t('查看用量明细', 'View usage details')))) : null,
         !configured ? h('div', { className: 'ah-card ah-onboard' },
           h('div', { className: 'ah-section-title' }, t('先勾选你常用的 Agent', 'Pick the agents you use')),
           h('div', { className: 'ah-hint' }, t(
@@ -519,7 +623,7 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'ah-empty' },
             configured ? t('还没有勾选任何 Agent。到「Agent 管理」里挑几个常用的吧。', 'No agents selected yet. Choose the ones you use in Agents.')
               : t('本机暂时没有检测到可用的 Agent。可以在「Agent 管理」里重新扫描或添加自定义 CLI。', 'No agents detected yet. Rescan or add a custom CLI in Agents.'))
-          : data.agents.map(agent => h(AgentCard, { key: agent.id, agent, tasks: data.tasks, zh, t, setTab, setSelectedAgentId, perform, setNotice })),
+          : data.agents.map(agent => h(AgentCard, { key: agent.id, agent, tasks: data.tasks, usageRow: usageByAgent[agent.id] || null, zh, t, setTab, setSelectedAgentId, perform, setNotice })),
         h('div', { className: 'ah-hint' }, t('提示：额度未校准时，推荐按中性值计算，不会编造余额。手动额度是快照，任务不会自动扣减；校准后，剩余额度比例会自动参与「帮我选」。', 'Tip: uncalibrated quotas use a neutral value and never invent a balance. Manual quotas are snapshots and tasks do not auto-decrement them. After calibration, remaining quota feeds the recommendation.')))
     }
 
@@ -985,6 +1089,42 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function UsageTab({ data, zh, t, perform, busy }) {
+      const usage = data.usage
+      if (!usage) return h('div', { className: 'ah-empty' }, t('暂时无法统计本地用量。', 'Local usage is not available right now.'))
+      const totals = usage.totals || { today: {}, week: {} }
+      const agents = usage.agents || []
+      const maxWeek = Math.max(1, ...agents.map(agent => (agent.week?.total || 0) + (agent.week?.credits || 0) * 1000))
+      const statCards = [
+        [t('今日 Token', 'Today tokens'), fmtTokens(totals.today.total || 0), t(`${totals.today.requests || 0} 次请求`, `${totals.today.requests || 0} requests`)],
+        [t('近 7 天 Token', '7-day tokens'), fmtTokens(totals.week.total || 0), t(`${totals.week.requests || 0} 次请求`, `${totals.week.requests || 0} requests`)],
+        [t('今日积分 / credits', 'Points today'), String(totals.today.credits || 0), t('来自本地日志', 'from local logs')],
+        [t('近 7 天积分 / credits', '7-day points'), String(totals.week.credits || 0), t('来自本地日志', 'from local logs')],
+      ]
+      return h('div', { className: 'ah-stack' },
+        h('div', { className: 'ah-hint' }, zh ? usage.note : (usage.noteEn || usage.note)),
+        h('div', { className: 'ah-stats' }, ...statCards.map(([label, value, suffix]) =>
+          h('div', { className: 'ah-stat', key: label }, h('div', { className: 'ah-stat-label' }, label), h('div', { className: 'ah-stat-value' }, value, ' ', h('small', null, suffix))))),
+        h('div', { className: 'ah-actions' },
+          h('button', { className: 'ah-btn', type: 'button', disabled: busy === 'refresh', onClick: () => perform('refresh', {}, () => t('用量已重新统计。', 'Usage rescanned.')) }, t('重新统计', 'Rescan'))),
+        agents.length === 0
+          ? h('div', { className: 'ah-empty' }, t('近 7 天还没有在这些 Agent 的本地日志里找到用量记录。派发一次任务或使用过它们后就会出现。', 'No usage recorded in the last 7 days in these agents’ local logs yet. It will appear after you use or dispatch them.'))
+          : h('div', { className: 'ah-section-title' }, t('按 Agent 统计', 'By agent'), h('small', null, t(`统计日期 ${usage.today} · 近 7 天自 ${usage.weekStart}`, `as of ${usage.today} · 7 days from ${usage.weekStart}`))),
+        ...agents.map(agent => h('div', { className: 'ah-card', key: agent.agentId, 'data-usage-agent': agent.agentId },
+          h('div', { className: 'ah-usage-row' },
+            h('span', { className: 'ah-usage-name' }, h('strong', null, agent.name), ' ', h('span', { className: 'ah-muted ah-small' }, agent.agentId)),
+            h('span', { className: 'ah-usage-num' }, `${fmtTokens(agent.week.total)} / 7${t('天', 'd')}`)),
+          h(Bar, { percent: ((agent.week.total || 0) + (agent.week.credits || 0) * 1000) / maxWeek * 100, label: t(`${agent.name} 近 7 天用量占比`, `${agent.name} share of 7-day usage`) }),
+          h('div', { className: 'ah-quota-meta' },
+            t(`今日 ${fmtTokens(agent.today.total)} tokens（输入 ${fmtTokens(agent.today.input)} · 输出 ${fmtTokens(agent.today.output)} · 缓存读 ${fmtTokens(agent.today.cacheRead)}），${agent.today.requests} 次请求`,
+              `Today ${fmtTokens(agent.today.total)} tokens (in ${fmtTokens(agent.today.input)} · out ${fmtTokens(agent.today.output)} · cache read ${fmtTokens(agent.today.cacheRead)}), ${agent.today.requests} requests`)),
+          (agent.today.credits > 0 || agent.week.credits > 0)
+            ? h('div', { className: 'ah-quota-meta' }, t(`积分 / credits：今日 ${agent.today.credits} · 近 7 天 ${agent.week.credits}`, `Points / credits: today ${agent.today.credits} · 7-day ${agent.week.credits}`))
+            : null,
+          agent.lastAt ? h('div', { className: 'ah-quota-meta' }, t(`最近一条记录：${fmtDateTime(agent.lastAt, true)}`, `Last record: ${fmtDateTime(agent.lastAt, false)}`)) : null)),
+        h('div', { className: 'ah-hint' }, t('统计来自各 Agent 自己写入的本地会话日志，仅在本机读取与聚合，不联网、不上传，也不读取其中对话内容以外的任何信息。不同 Agent 的日志粒度不同（例如 Codex 取会话最终累计值），数字适合比较趋势，不等于官方账单。', 'Aggregated locally from each agent’s own session logs; nothing is sent anywhere. Granularity differs per agent (e.g. Codex uses the session’s final cumulative total), so use these numbers for trends rather than as an official bill.')))
+    }
+
     function SettingsTab({ data, zh, t, perform }) {
       const builtinAgents = data.agents.filter(agent => agent.source === 'builtin')
       return h('div', { className: 'ah-stack' },
@@ -1054,11 +1194,12 @@ window.__ModuleLoader__.load({
       const refresh = async () => { await perform('refresh', {}, () => t('状态已刷新。', 'Status refreshed.')) }
       const error = actionError || snap.error
       const data = snap.data
-      const summaryText = data ? t(`${data.summary.availableAgents} / ${data.summary.totalAgents} 可接单 · ${data.summary.runningTasks} 个运行中`, `${data.summary.availableAgents}/${data.summary.totalAgents} available · ${data.summary.runningTasks} running`) : t('正在连接本机 Agent…', 'Connecting to local agents…')
+      const summaryText = data ? t(`${data.summary.availableAgents} / ${data.summary.totalAgents} 可接单 · ${data.summary.runningTasks} 个运行中`, `${data.summary.availableAgents}/${data.summary.totalAgents} available · ${data.summary.runningTasks} running`) + (data.alerts?.length ? t(` · ${data.alerts.length} 项额度提醒`, ` · ${data.alerts.length} alert(s)`) : '') : t('正在连接本机 Agent…', 'Connecting to local agents…')
       const tabDefs = [
         ['overview', t('总览', 'Overview'), null],
         ['tasks', t('任务', 'Tasks'), data?.summary?.runningTasks || null],
         ['agents', t('Agent 管理', 'Agents'), data?.summary?.newAgents || null],
+        ['usage', t('用量', 'Usage'), null],
         ['benefits', t('福利', 'Perks'), data?.summary?.benefitsClaimed || null],
         ['settings', t('设置', 'Settings'), null],
       ]
@@ -1069,6 +1210,7 @@ window.__ModuleLoader__.load({
       else if (tab === 'overview') body = h(OverviewTab, { data, zh, t, setTab, setSelectedAgentId, perform, setNotice })
       else if (tab === 'tasks') body = h(TasksTab, { data, draft, setDraft, selectedAgentId, setSelectedAgentId, zh, t, perform, busy, routing, setRouting, setError: setActionError, setNotice, routeVersionRef })
       else if (tab === 'agents') body = h(AgentManagerTab, { data, zh, t, perform, busy, setTab })
+      else if (tab === 'usage') body = h(UsageTab, { data, zh, t, perform, busy })
       else if (tab === 'benefits') body = h(BenefitsTab, { data, zh, t, perform, busy, setTab })
       else body = h(SettingsTab, { data, zh, t, perform })
 
