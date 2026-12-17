@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -293,9 +294,21 @@ export async function detectEnvironment(ctx, options = {}) {
     }
   }
 
+  const configDetected = {}
+  const configDirPaths = {}
+  for (const agent of AGENT_CATALOG) {
+    const hit = (agent.configDirs || []).find(dir => {
+      try { return fs.existsSync(path.join(os.homedir(), dir)) } catch { return false }
+    })
+    configDetected[agent.id] = Boolean(hit)
+    if (hit) configDirPaths[agent.id] = path.join(os.homedir(), hit)
+  }
+
   return {
     refreshedAt: Date.now(),
     executables,
+    configDetected,
+    configDirPaths,
     cliDetected: Object.fromEntries(AGENT_CATALOG.map(agent => [agent.id, Boolean(executables[agent.id])])),
     errors,
     apps,

@@ -19,6 +19,7 @@ import { ADAPTERS, buildArgs, createParser, mergeUsage } from './adapters.js'
 import { routeTask, normalizePriority, normalizeTaskType, resolveTaskType, classifyTask } from './router.js'
 import { detectEnvironment } from './detect.js'
 import { probeCodexRateLimits } from './codex-probe.js'
+import { probeClaudeUsage } from './quota-probes.js'
 
 export class UserError extends Error {
   constructor(message, code = 'user_error') {
@@ -289,6 +290,8 @@ export class AgentHubService {
           errors: Object.fromEntries(AGENT_CATALOG.map(agent => [agent.id, `检测失败：${error.message ?? error}`])),
           apps: {},
           extraApps: [],
+          configDetected: {},
+          configDirPaths: {},
         }
         return this.detectCache
       })
@@ -299,34 +302,69 @@ export class AgentHubService {
   async _refreshAutoQuotas(force = false, detection = null) {
     const env = detection || await this._ensureDetection()
     const codexExecutable = env.executables?.codex || ''
+    const claudeAvailable = Boolean(env.executables?.['claude-code']) || Boolean(env.configDetected?.['claude-code'])
     if (!codexExecutable) {
       this.autoQuotas.codex = null
       this.probeStates.codex = undefined
-      return
     }
-    const previous = this.probeStates.codex
-    if (!force && previous && now() - previous.at < QUOTA_PROBE_TTL_MS) return
+    if (!claudeAvailable) {
+      this.autoQuotas['claude-code'] = null
+      this.probeStates['claude-code'] = undefined
+    }
+    const stale = id => !this.probeStates[id] || force || now() - this.probeStates[id].at >= QUOTA_PROBE_TTL_MS
+    const needCodex = Boolean(codexExecutable) && stale('codex')
+    const needClaude = claudeAvailable && stale('claude-code')
+    if (!needCodex && !needClaude) return
     if (this.probePromise) return this.probePromise
     this.probePromise = (async () => {
-      const result = await probeCodexRateLimits(codexExecutable)
-      if (this.disposed) return
-      if (result.ok) {
-        this.autoQuotas.codex = result
-        const timeZh = new Date(result.updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-        const timeEn = new Date(result.updatedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
-        this.probeStates.codex = {
-          at: now(), ok: true, reason: null,
-          message: `已从 Codex 官方只读接口读取额度（${timeZh}）`,
-          messageEn: `Read official Codex quota (read-only) at ${timeEn}`,
+      const timeText = ts => {
+        const timeZh = new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+        const timeEn = new Date(ts).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+        return { timeZh, timeEn }
+      }
+      if (needCodex) {
+        const result = await probeCodexRateLimits(codexExecutable)
+        if (this.disposed) return
+        if (result.ok) {
+          this.autoQuotas.codex = result
+          const { timeZh, timeEn } = timeText(result.updatedAt)
+          this.probeStates.codex = {
+            at: now(), ok: true, reason: null,
+            message: `已从 Codex 官方只读接口读取额度（${timeZh}）`,
+            messageEn: `Read official Codex quota (read-only) at ${timeEn}`,
+          }
+        } else {
+          this.autoQuotas.codex = null
+          this.probeStates.codex = {
+            at: now(), ok: false, reason: result.reason,
+            message: result.message || 'Codex 官方额度暂不可用。',
+            messageEn: result.reason === 'not_authenticated'
+              ? 'Codex CLI is not signed in; sign in to read official quota.'
+              : (result.reason === 'no_executable' ? 'Codex executable was not found.' : 'Official Codex quota is not available right now.'),
+          }
         }
-      } else {
-        this.autoQuotas.codex = null
-        this.probeStates.codex = {
-          at: now(), ok: false, reason: result.reason,
-          message: result.message || 'Codex 官方额度暂不可用。',
-          messageEn: result.reason === 'not_authenticated'
-            ? 'Codex CLI is not signed in; sign in to read official quota.'
-            : (result.reason === 'no_executable' ? 'Codex executable was not found.' : 'Official Codex quota is not available right now.'),
+      }
+      if (needClaude) {
+        const result = await probeClaudeUsage()
+        if (this.disposed) return
+        if (result.ok) {
+          this.autoQuotas['claude-code'] = result
+          const { timeZh, timeEn } = timeText(result.updatedAt)
+          this.probeStates['claude-code'] = {
+            at: now(), ok: true, reason: null,
+            message: `已从 Claude Code 官方只读接口读取额度（${timeZh}）`,
+            messageEn: `Read official Claude Code quota (read-only) at ${timeEn}`,
+          }
+        } else {
+          this.autoQuotas['claude-code'] = null
+          const reason = result.reason
+          this.probeStates['claude-code'] = {
+            at: now(), ok: false, reason,
+            message: result.message || 'Claude 官方额度暂不可用。',
+            messageEn: reason === 'not_authenticated'
+              ? 'Claude Code is not signed in, or the stored OAuth token expired; sign in with Claude CLI.'
+              : (reason === 'timeout' ? 'Claude usage request timed out.' : 'Official Claude Code usage is not available right now.'),
+          }
         }
       }
     })().finally(() => { this.probePromise = null })
@@ -367,8 +405,9 @@ export class AgentHubService {
         sourceLabel: '手动校准',
       }
     }
-    if (agentId === 'codex' && this.autoQuotas.codex) {
-      const auto = this.autoQuotas.codex
+    const autoProbe = this.autoQuotas[agentId]
+    if (autoProbe && (agentId === 'codex' || agentId === 'claude-code')) {
+      const auto = autoProbe
       const primary = auto.primary
       const exhausted = Boolean(auto.rateLimitReachedType) || !primary || primary.remainingPercent <= 0
       const creditsDepleted = auto.credits && auto.credits.hasCredits === false && auto.credits.unlimited !== true
@@ -387,7 +426,7 @@ export class AgentHubService {
         planType: auto.planType,
         credits: auto.credits,
         rateLimitReachedType: auto.rateLimitReachedType,
-        sourceLabel: 'Codex 官方只读',
+        sourceLabel: agentId === 'claude-code' ? 'Claude 官方只读' : 'Codex 官方只读',
       }
     }
     return null
@@ -517,7 +556,9 @@ export class AgentHubService {
     const enabled = config.enabled !== false
     const dispatchSupported = def.source === 'custom' ? def.kind !== 'desktop' : (def.source === 'builtin' && Boolean(ADAPTERS[id]))
     const runnable = Boolean(executable) && enabled && dispatchSupported
-    const installed = Boolean(executable) || app.installed
+    const configTrace = Boolean(detection.configDetected?.[id]) && def.source === 'builtin'
+    const installed = Boolean(executable) || app.installed || configTrace
+    const cliCapable = def.source === 'builtin' && Array.isArray(def.cliCommands) && def.cliCommands.length > 0
     const selectionConfigured = this.state.selection.configured === true
     const selected = selectionConfigured ? this.state.selection.selectedIds.includes(id) : installed
     const isNew = selectionConfigured && installed && !this.state.selection.knownIds.includes(id)
@@ -525,7 +566,7 @@ export class AgentHubService {
     const running = this.state.tasks.filter(task => task.agentId === id && task.status === 'running')
     const stats = this._taskStats(id)
     const latest = this.state.tasks.find(task => task.agentId === id)
-    const probe = id === 'codex' ? this.probeStates.codex || null : null
+    const probe = (id === 'codex' || id === 'claude-code') ? this.probeStates[id] || null : null
     const extraArgs = def.source === 'custom'
       ? (Array.isArray(config.extraArgs) ? normalizeArgsSafe(config.extraArgs) : (def.extraArgs || []))
       : (Array.isArray(config.extraArgs) ? config.extraArgs : [])
@@ -535,7 +576,7 @@ export class AgentHubService {
     if (running.length > 0) status = 'running'
     else if (!enabled) status = 'disabled'
     else if (runnable) status = 'ready'
-    else if (installed) status = dispatchSupported ? 'needs-cli' : 'desktop-only'
+    else if (installed) status = dispatchSupported ? 'needs-cli' : (executable ? 'needs-adapter' : (cliCapable ? 'needs-cli' : 'desktop-only'))
     else status = 'missing'
     return {
       id,
@@ -559,7 +600,9 @@ export class AgentHubService {
       enabled,
       runnable,
       dispatchSupported,
-      desktopOnly: installed && !dispatchSupported,
+      desktopOnly: installed && !dispatchSupported && !executable && !cliCapable,
+      unadaptedCli: Boolean(executable) && !dispatchSupported,
+      configDetected: configTrace,
       installed,
       appInstalled: app.installed,
       appPath: app.path || '',
@@ -1141,7 +1184,7 @@ export class AgentHubService {
     if (Object.prototype.hasOwnProperty.call(patch, 'enabled')) next.enabled = patch.enabled !== false
     this.state.config[agentId] = next
     this.detectCache = null
-    this.probeStates.codex = undefined
+    this.probeStates = {}
     this._persistSync()
     await this._ensureDetection(true)
     return { snapshot: await this.getSnapshot(sessionId) }
@@ -1153,7 +1196,7 @@ export class AgentHubService {
     if (def.source === 'custom') throw new UserError('自定义 Agent 请直接编辑或删除。')
     delete this.state.config[def.id]
     this.detectCache = null
-    this.probeStates.codex = undefined
+    this.probeStates = {}
     this._persistSync()
     await this._ensureDetection(true)
     return { snapshot: await this.getSnapshot(sessionId) }

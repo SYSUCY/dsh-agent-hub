@@ -129,6 +129,9 @@ export function routeTask(agents, input) {
       if (agent.desktopOnly) {
         blockedBy.push('仅桌面端，未适配无头 CLI')
         blockedByEn.push('desktop only; no headless CLI adapter')
+      } else if (agent.unadaptedCli) {
+        blockedBy.push('已检测到 CLI，但本版未内置无头适配器')
+        blockedByEn.push('CLI detected, but no built-in headless adapter yet')
       } else {
         blockedBy.push(agent.cliInstalled ? 'CLI 尚未连接' : '未找到可执行 CLI')
         blockedByEn.push(agent.cliInstalled ? 'CLI not connected' : 'no executable CLI found')

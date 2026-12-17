@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent Hub · Multi-agent workbench",
-    "description": "Discovers installed local agents (Claude Code, Codex, ZCode, WorkBuddy, Trae CN, Qoder, Cursor, QClaw, Qworks, Doubao and other AI desktop shortcuts) and lets you choose the ones you use. Ships daily perks for WorkBuddy, Trae, Qoder, ZCode and Doubao with one-click opening of official claim entries, while letting users edit perks or add one to any agent. Undetected agents (CLI or desktop app) can be added manually. See quotas, connection state and task progress in the right sidebar; DSH can recommend and dispatch tasks. It never auto-claims rewards or invents balances, and external agents run outside the DSH sandbox."
+    "description": "Discovers installed local agents (WorkBuddy, Trae CN, Qoder, ZCode, Codex, Claude Code, Cursor, QClaw, Qworks, Doubao, Gemini CLI, Kimi CLI, GitHub Copilot CLI, OpenCode and desktop shortcuts) and lets users pick the ones they use. Reads official login state already on the machine to query read-only quota (official Codex and Claude Code endpoints) with manual calibration for the rest; ships 5 daily perks (WorkBuddy/Trae/Qoder/ZCode/Doubao) with one-click opening of official claim entries, and lets users edit perks or add/remove agents. Never auto-claims, invents balances or stores tokens."
   }
 }

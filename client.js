@@ -321,6 +321,7 @@ window.__ModuleLoader__.load({
       if (status === 'running') return { label: t('运行中', 'Running'), tone: 'running' }
       if (status === 'ready') return { label: t('空闲可用', 'Ready'), tone: 'ready' }
       if (status === 'needs-cli') return { label: t('待连接 CLI', 'CLI needed'), tone: 'warn' }
+      if (status === 'needs-adapter') return { label: t('待适配 CLI', 'Adapter needed'), tone: 'warn' }
       if (status === 'desktop-only') return { label: t('仅桌面端', 'Desktop only'), tone: 'warn' }
       if (status === 'disabled') return { label: t('已停用', 'Disabled'), tone: 'warn' }
       return { label: t('未检测到', 'Not found'), tone: '' }
@@ -395,15 +396,17 @@ window.__ModuleLoader__.load({
           const meta = [t('手动校准', 'manual'), quota.resetAt ? fmtReset(quota.resetAt, zh) : null, quota.updatedAt ? fmtAge(quota.updatedAt, zh) : null].filter(Boolean).join(' · ')
           parts.push(h('div', { className: 'ah-quota-meta', key: 'meta' }, meta))
         } else if (quota.kind === 'auto' && quota.windows?.length) {
+          const first = quota.windows[0]
+          const labelOf = item => zh ? (item.label || item.labelEn || '') : (item.labelEn || item.label || '')
           parts.push(h('div', { className: 'ah-quota-line', key: 'main' },
-            h('span', { className: 'ah-quota-main' }, t(`${quota.windows[0].label}剩余 ${Math.round(quota.primaryQuotaPercent)}%`, `${quota.windows[0].label}: ${Math.round(quota.primaryQuotaPercent)}% left`)),
-            h('span', { className: 'ah-quota-side' }, quota.planType || 'Codex')))
+            h('span', { className: 'ah-quota-main' }, t(`${labelOf(first)}剩余 ${Math.round(quota.primaryQuotaPercent)}%`, `${labelOf(first)}: ${Math.round(quota.primaryQuotaPercent)}% left`)),
+            h('span', { className: 'ah-quota-side' }, quota.planType || '')))
           parts.push(h('div', { key: 'bar' }, h(Bar, { percent: quota.primaryQuotaPercent, label: t(`${agent.name} 剩余额度`, `${agent.name} remaining quota`) })))
-          const meta = [t('Codex 官方只读', 'Codex official, read-only'), quota.resetAt ? fmtReset(quota.resetAt, zh) : null].filter(Boolean).join(' · ')
+          const meta = [quota.sourceLabel || t('官方只读', 'Official, read-only'), quota.resetAt ? fmtReset(quota.resetAt, zh) : null].filter(Boolean).join(' · ')
           parts.push(h('div', { className: 'ah-quota-meta', key: 'meta' }, meta))
           if (quota.windows.length > 1) {
             parts.push(h('div', { className: 'ah-quota-meta', key: 'win' },
-              quota.windows.slice(1).map(item => `${item.label} ${Math.round(item.remainingPercent)}%`).join(' · ')))
+              quota.windows.slice(1).map(item => `${labelOf(item)} ${Math.round(item.remainingPercent)}%`).join(' · ')))
           }
         }
         if (quota.exhausted) parts.push(h('div', { className: 'ah-quota-meta', key: 'ex', style: { color: 'var(--dsw-alias-state-error-primary)' } }, t('额度已耗尽，自动推荐会避开这个 Agent。', 'Quota exhausted; auto-routing avoids this agent.')))
@@ -453,7 +456,7 @@ window.__ModuleLoader__.load({
           : null,
         h(QuotaBlock, { agent, zh, t, perform }),
         agent.connectionError ? h('div', { className: 'ah-task-error' }, agent.connectionError) : null,
-        (agent.status === 'needs-cli' || agent.status === 'desktop-only')
+        (agent.status === 'needs-cli' || agent.status === 'desktop-only' || agent.status === 'needs-adapter')
           ? h('div', { className: 'ah-hint' }, zh ? agent.cliHint : (agent.cliHintEn || agent.cliHint))
           : null,
         h('div', { className: 'ah-actions' },

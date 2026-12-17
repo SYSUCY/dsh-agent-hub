@@ -2,7 +2,7 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.3.0（开源准备版，MIT）。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.4.0（开源准备版，MIT）。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
 
 ## 功能总览
 
@@ -22,7 +22,7 @@
 
 ## Agent 发现与勾选
 
-### 内置目录（10 个）
+### 内置目录（14 个）
 
 | Agent | 桌面端探测 | 无头派发 | 每日福利 |
 | --- | --- | --- | --- |
@@ -32,6 +32,10 @@
 | ZCode（智谱） | 是 | 本版仅打开应用 | 每日免费 GLM-5.3-Flash Tokens（19:00 后可领） |
 | Codex | AppX + CLI | `codex exec` | — |
 | Claude Code | CLI | `claude -p` | — |
+| Gemini CLI | CLI + 配置目录 | 待适配（已识别 CLI） | — |
+| Kimi CLI | CLI + 配置目录 | 待适配（已识别 CLI） | — |
+| GitHub Copilot CLI | CLI + 配置目录 | 待适配（已识别 CLI） | — |
+| OpenCode | CLI + 配置目录 | 待适配（已识别 CLI） | — |
 | Cursor | 是 | 本版仅打开应用 | — |
 | QClaw | 是 | 本版仅打开应用 | — |
 | Qworks | 是 | 本版仅打开应用 | — |
@@ -39,6 +43,7 @@
 
 - **桌面端 ≠ 可派发**：只有内置了无头 CLI 适配器的 Agent（Codex、Claude Code、WorkBuddy、Qoder、自定义 CLI）才会进入自动推荐；其余显示「仅桌面端」或「待连接 CLI」，仍可在「Agent 管理」里勾选、打开应用和手动校准额度。
 - **桌面发现**：不在目录里的 AI 桌面快捷方式会以 `extra-xxxx` 形式出现，仅支持打开应用；若它有 CLI，请用「添加自定义 CLI Agent」接入。
+- **配置目录痕迹**：即使 CLI 不在 PATH，只要本机存在对应配置目录（如 `~/.claude`、`~/.codex`、`~/.gemini`、`~/.qoder`、`~/.zcode`、`~/.workbuddy`、`~/.cursor`、`~/.copilot`、`~/.kimi`、`~/.opencode`）也会被识别为已安装候选，再由你决定是否勾选。
 - 探测失败或没有发现某 Agent 时，可点「重新扫描」；插件也会每 45 秒重新探测。
 
 ### 数据与选择
@@ -74,7 +79,10 @@
 
 - **手动校准**（所有 Agent）：填剩余、总额、单位、重置时间与备注；是快照，不随任务自动扣减，过期后不参与推荐。
 - **Codex 官方只读**：通过本机 `codex` 的 `app-server` 协议读取官方额度窗口；未登录时显示原因并回退「额度未校准」。
-- 不抓取 WorkBuddy / Trae / Qoder / ZCode 等客户端的私有额度接口。
+- **Claude Code 官方只读**：沿用本机 Claude Code 已登录的 OAuth 凭据（`~/.claude/.credentials.json` 或 `CLAUDE_CODE_OAUTH_TOKEN`），只读调用官方 `api.anthropic.com/api/oauth/usage`，显示 5 小时 / 7 天（含 Opus / Sonnet）剩余窗口；未登录或凭据过期时显示原因并回退「额度未校准」。凭据只在内存中用于这一次请求，不落盘、不打印、不刷新。
+- 不抓取 WorkBuddy / Trae / Qoder / ZCode / 豆包 等客户端的私有额度接口或私有签到接口；这类额度仍靠手动校准。
+
+> 借鉴说明：本插件学习了本机 CC Switch 的发现与只读计量思路（多 Agent 清单 + 配置目录扫描 + 沿用 CLI 官方登录态查询官方 usage 接口），但**不修改**任何第三方客户端的配置/凭据，也不做 provider 切换或代理。
 
 ## DSH 对话工具
 
@@ -94,7 +102,7 @@
 - 每个 Agent 同一时刻只运行 1 个插件派发任务；不同 Agent 可并行。只读/可写参数只是传给 CLI 的指令，真正限制由该 CLI 执行。
 - 最多保留 80 条任务记录（每条摘要上限 8000 字符）；不会读你已有的会话内容，也不会 attach 到桌面端已打开的会话。
 - 探测依赖已安装痕迹（注册表/快捷方式/PATH/常见目录），**不保证发现所有软件**；macOS 仅覆盖部分常见安装路径且未实测。
-- 桌面发现类应用与 ZCode/Cursor/QClaw/Qworks/豆包 目前不支持无头派发；如需派发请等后续适配或注册自定义 CLI。
+- 桌面发现类应用与 ZCode/Cursor/QClaw/Qworks/豆包 目前不支持无头派发；Gemini CLI / Kimi CLI / GitHub Copilot CLI / OpenCode 已能识别但本版尚未内置无头适配器（状态为「待适配 CLI」）；如需派发请用自定义 CLI 或等后续适配。
 
 ## 安装与开发
 
