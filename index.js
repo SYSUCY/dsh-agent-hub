@@ -295,6 +295,12 @@ function registerRoutes(ctx, service) {
             case 'claimBenefit':
               result = await service.claimBenefit(sessionId, payload)
               break
+            case 'saveBenefitConfig':
+              result = await service.saveBenefitConfig(sessionId, payload)
+              break
+            case 'resetBenefitConfig':
+              result = await service.resetBenefitConfig(sessionId, payload)
+              break
             case 'route':
               result = await service.route(sessionId, { prompt: payload.prompt, taskType: payload.taskType, priority: payload.priority })
               break

@@ -280,8 +280,27 @@ export const AGENT_CATALOG = [
     appHint: '豆包桌面端',
     cliHint: '已检测到豆包桌面端；暂无公开无头 CLI，可打开应用，不支持自动派发',
     cliHintEn: 'Doubao desktop detected; there is no public headless CLI, so it can only be opened, not auto-dispatched.',
-    defaultUnit: '次',
-    quotaPeriod: 'monthly',
+    defaultUnit: '额度',
+    quotaPeriod: 'daily',
+    benefit: {
+      id: 'doubao-daily-credits',
+      title: '每日签到领额度',
+      titleEn: 'Daily check-in credits',
+      schedule: 'daily',
+      reward: '电脑版每日签到领 200 额度（周一翻倍 400）；累计 500 / 2000 / 5000 有额外奖励，30 天最高约 8800 额度（赠送额度有效期约 30 天，以客户端活动为准）',
+      rewardEn: '200 credits per daily check-in on desktop (400 on Mondays), plus milestone bonuses at 500 / 2000 / 5000; up to about 8800 credits over 30 days (credits valid about 30 days; subject to the in-app event)',
+      docUrl: 'https://www.doubao.com/',
+      steps: [
+        '点「打开应用领取」启动豆包电脑版或豆包工作电脑版。',
+        '左下角通常会弹出签到窗口，直接点签到；没弹就点左上角头像 → 侧边栏「免费用豆包」/「免费用豆包工作」。',
+        '领取后回到这里点「我已领取」做本地记录。',
+      ],
+      stepsEn: [
+        'Press “Open app to claim” to launch Doubao desktop (or Doubao Work desktop).',
+        'A check-in window usually pops up at the bottom-left; if not, click the avatar and open “Free Doubao” / “Free Doubao Work” in the sidebar.',
+        'After claiming, return here and press “I claimed it” to keep a local record.',
+      ],
+    },
   },
 ]
 

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent Hub · 多 Agent 调度台",
-    "description": "自动发现本机已安装的 Agent（Claude Code、Codex、ZCode、WorkBuddy、Trae CN、Qoder、Cursor、QClaw、Qworks、豆包等）与桌面快捷方式，由用户勾选常用项；在右侧边栏查看额度、连接状态、每日免费福利与任务进度，并一键打开 WorkBuddy/Trae/Qoder/ZCode 的官方领取入口。DSH 可结合能力、已知额度、负载和成功率推荐接单者；支持无头派发、手动额度校准、自定义 CLI Agent。不自动代签、不编造余额，外部 Agent 不经过 DSH 沙箱。"
+    "description": "自动发现本机已安装的 Agent（Claude Code、Codex、ZCode、WorkBuddy、Trae CN、Qoder、Cursor、QClaw、Qworks、豆包等）与桌面快捷方式，由用户勾选常用项；内置 WorkBuddy/Trae/Qoder/ZCode/豆包 的每日免费福利，可一键打开官方领取入口，也支持用户自行编辑福利或给任意 Agent 新增福利；未被检测到的 Agent（CLI 或桌面应用）可手动添加。右侧边栏查看额度、连接状态与任务进度，DSH 可推荐/派发任务。不自动代签、不编造余额，外部 Agent 不经过 DSH 沙箱。"
   }
 }

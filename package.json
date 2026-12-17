@@ -1,6 +1,6 @@
 {
   "name": "@local/agent-hub",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Right-sidebar DSH plugin that auto-discovers local AI agents, lets users pick the ones they use, routes tasks, tracks quotas and opens official daily-perk entries.",
   "exports": {

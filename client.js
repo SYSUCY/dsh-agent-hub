@@ -667,6 +667,75 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'ah-stack' }, ...data.tasks.map(task => h(TaskCard, { key: task.id, task, zh, t, perform }))))
     }
 
+    function BenefitEditor({ agent, benefit, zh, t, perform, onClose }) {
+      const [title, setTitle] = React.useState(benefit?.title || '')
+      const [reward, setReward] = React.useState(benefit?.reward || '')
+      const [docUrl, setDocUrl] = React.useState(benefit?.docUrl || '')
+      const [steps, setSteps] = React.useState((benefit?.steps || []).join('\n'))
+      async function save(event) {
+        event.preventDefault()
+        const result = await perform('saveBenefitConfig', { agentId: agent.id, benefit: { title, reward, docUrl, steps } },
+          () => t(`已保存 ${agent.name} 的福利设置。`, `Saved perk settings for ${agent.name}.`))
+        if (result && onClose) onClose()
+      }
+      async function reset() {
+        const result = await perform('resetBenefitConfig', { agentId: agent.id },
+          () => benefit?.hasDefault !== false ? t(`已恢复 ${agent.name} 的默认福利。`, `Restored default perk for ${agent.name}.`) : t(`已删除 ${agent.name} 的自定义福利。`, `Deleted custom perk for ${agent.name}.`))
+        if (result && onClose) onClose()
+      }
+      return h('form', { className: 'ah-quota-editor', onSubmit: save },
+        h('div', { className: 'ah-hint' }, t('官方活动常变：如果标题、奖励或步骤与客户端不一致，可直接在这里修改；只保存在本机，可随时恢复默认。', 'Official events change often: edit the title, reward or steps here if they differ from the client. Stored locally and can be restored.')),
+        h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('福利标题', 'Perk title')),
+          h('input', { className: 'ah-input', type: 'text', maxLength: 120, value: title, onChange: event => setTitle(event.target.value) })),
+        h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('奖励说明', 'Reward description')),
+          h('textarea', { className: 'ah-textarea', style: { minHeight: '48px' }, value: reward, placeholder: t('例如：每日签到领 200 额度，周一翻倍', 'e.g. 200 credits per daily check-in, double on Mondays'), onChange: event => setReward(event.target.value) })),
+        h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('官方链接（可选）', 'Official link (optional)')),
+          h('input', { className: 'ah-input ah-mono', type: 'url', value: docUrl, placeholder: 'https://…', onChange: event => setDocUrl(event.target.value) })),
+        h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('领取步骤（每行一步，可选）', 'Steps (one per line, optional)')),
+          h('textarea', { className: 'ah-textarea', value: steps, placeholder: t('例如：打开应用 → 头像 → 签到', 'e.g. open the app → avatar → check in'), onChange: event => setSteps(event.target.value) })),
+        h('div', { className: 'ah-actions' },
+          h('button', { className: 'ah-btn primary', type: 'submit' }, t('保存福利设置', 'Save perk')),
+          benefit ? h('button', { className: 'ah-btn', type: 'button', onClick: reset }, benefit.hasDefault !== false ? t('恢复默认', 'Restore default') : t('删除自定义福利', 'Delete custom perk')) : null,
+          onClose ? h('button', { className: 'ah-btn text', type: 'button', onClick: onClose }, t('取消', 'Cancel')) : null))
+    }
+
+    function AddBenefitForm({ data, zh, t, perform }) {
+      const candidates = (data.agents || []).filter(agent => !agent.benefit || !agent.benefit.title)
+      const [agentId, setAgentId] = React.useState(candidates[0]?.id || '')
+      const [title, setTitle] = React.useState('')
+      const [reward, setReward] = React.useState('')
+      const [docUrl, setDocUrl] = React.useState('')
+      const [steps, setSteps] = React.useState('')
+      React.useEffect(() => {
+        if (!candidates.some(agent => agent.id === agentId)) setAgentId(candidates[0]?.id || '')
+      }, [candidates.map(agent => agent.id).join(',')])
+      if (candidates.length === 0) {
+        return h('div', { className: 'ah-hint' }, t('已勾选的 Agent 都已登记每日福利；要调整文案或步骤，直接点下方任意福利卡里的「编辑这个福利」。', 'Every selected agent already has a daily perk. To change wording or steps, use “Edit this perk” on any card below.'))
+      }
+      async function add(event) {
+        event.preventDefault()
+        if (!agentId) return
+        const result = await perform('saveBenefitConfig', { agentId, benefit: { title, reward, docUrl, steps } },
+          () => t('已添加自定义每日福利。', 'Custom daily perk added.'))
+        if (result) { setTitle(''); setReward(''); setDocUrl(''); setSteps('') }
+      }
+      return h('form', { className: 'ah-quota-editor', onSubmit: add },
+        h('div', { className: 'ah-hint' }, t('插件内置福利清单不可能覆盖所有 Agent 或最新活动；如果你常用的 Agent 也有每日签到/免费额度，可在这里手工添加，之后就能和内置福利一样一键打开入口、手动标记。', 'The built-in perk list cannot cover every agent or event. If a selected agent also offers a daily check-in or free quota, add it here; it then works with one-click open and local marks just like built-in perks.')),
+        h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('给哪个 Agent 添加', 'Agent')),
+          h('select', { className: 'ah-select', value: agentId, onChange: event => setAgentId(event.target.value) },
+            ...candidates.map(agent => h('option', { value: agent.id, key: agent.id }, agent.name)))),
+        h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('福利标题', 'Perk title')),
+          h('input', { className: 'ah-input', type: 'text', maxLength: 120, value: title, placeholder: t('例如：每日签到领积分', 'e.g. Daily check-in credits'), onChange: event => setTitle(event.target.value) })),
+        h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('奖励说明（可选）', 'Reward description (optional)')),
+          h('input', { className: 'ah-input', type: 'text', maxLength: 600, value: reward, onChange: event => setReward(event.target.value) })),
+        h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('官方链接（可选）', 'Official link (optional)')),
+          h('input', { className: 'ah-input ah-mono', type: 'url', value: docUrl, placeholder: 'https://…', onChange: event => setDocUrl(event.target.value) })),
+        h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('领取步骤（每行一步，可选）', 'Steps (one per line, optional)')),
+          h('textarea', { className: 'ah-textarea', style: { minHeight: '48px' }, value: steps, onChange: event => setSteps(event.target.value) })),
+        h('div', { className: 'ah-actions' },
+          h('button', { className: 'ah-btn primary', type: 'submit', disabled: !agentId || !title.trim() }, t('添加每日福利', 'Add daily perk'))))
+    }
+
     function BenefitsTab({ data, zh, t, perform, busy, setTab }) {
       const benefits = data.benefits || []
       if (!benefits.length) {
@@ -686,6 +755,9 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'ah-hint' }, t(`还有 ${data.summary.dailyBenefitAgents - benefits.length} 个带每日福利的已安装 Agent 未勾选。`, `${data.summary.dailyBenefitAgents - benefits.length} installed agent(s) with daily perks are not selected yet.`), ' ',
               h('button', { className: 'ah-linkbtn', type: 'button', onClick: () => setTab('agents') }, t('去勾选', 'Select')))
             : null),
+        h('details', { className: 'ah-settings-card' },
+          h('summary', null, h('span', null, t('添加自定义每日福利（给没有内置福利的 Agent）', 'Add a custom daily perk (for agents without one)')), h('span', { className: 'ah-chev', 'aria-hidden': true }, '▸')),
+          h('div', { className: 'ah-settings-body' }, h(AddBenefitForm, { data, zh, t, perform }))),
         ...benefits.map(benefit => {
           const title = zh ? benefit.title : (benefit.titleEn || benefit.title)
           const reward = zh ? benefit.reward : (benefit.rewardEn || benefit.reward)
@@ -696,7 +768,7 @@ window.__ModuleLoader__.load({
           return h('article', { className: `ah-benefit${claimed ? ' claimed' : ''}`, key: benefit.agentId, 'data-benefit': benefit.agentId },
             h('div', { className: 'ah-benefit-top' },
               h('div', null, h('div', { className: 'ah-benefit-title' }, `${benefit.agentName} · ${title}`),
-                h('div', { className: 'ah-quota-meta' }, t('每日可领 · 官方客户端内领取', 'Daily · claim in the official client'))),
+                h('div', { className: 'ah-quota-meta' }, t('每日可领 · 官方客户端内领取', 'Daily · claim in the official client') + (benefit.customized ? t(' · 已本地自定义', ' · customized locally') : ''))),
               h('span', { className: `ah-status ${claimed ? 'ready' : 'warn'}` }, status)),
             reward ? h('div', { className: 'ah-hint' }, reward) : null,
             steps?.length ? h('ol', { className: 'ah-steps' }, ...steps.map((step, index) => h('li', { key: index }, step))) : null,
@@ -712,6 +784,13 @@ window.__ModuleLoader__.load({
                 : h('button', { className: 'ah-btn', type: 'button', onClick: () => perform('markBenefit', { agentId: benefit.agentId, claimed: true }, () => t('已记录今日领取（仅本机）。', 'Today’s claim recorded locally.')) }, t('我已领取', 'I claimed it'))),
             !benefit.appInstalled ? h('div', { className: 'ah-task-error' }, t(`没有检测到 ${benefit.agentName} 桌面端；可手动打开客户端领取后回到这里标记。`, `${benefit.agentName} desktop was not detected. Open it manually, then mark it here.`)) : null,
             benefit.docUrl ? h('a', { className: 'ah-link ah-small', href: benefit.docUrl, target: '_blank', rel: 'noreferrer' }, t('查看官方活动/规则说明', 'Official rules / event page')) : null,
+            h('details', { className: 'ah-details' },
+              h('summary', null, t('编辑这个福利', 'Edit this perk')),
+              h('div', { style: { marginTop: '7px' } }, h(BenefitEditor, {
+                agent: { id: benefit.agentId, name: benefit.agentName },
+                benefit: { title, reward, docUrl: benefit.docUrl, steps, hasDefault: benefit.hasDefault !== false },
+                zh, t, perform,
+              }))),
             h('div', { className: 'ah-callout' }, t('为什么不自动代签？WorkBuddy、Trae 等官方活动规则限制通过脚本、插件或接口自动刷取奖励，且没有公开的签到接口。本插件只做「打开官方入口 + 步骤提醒 + 本地确认」，不会模拟点击或调用非公开接口。', 'Why not auto-claim? Official rules such as WorkBuddy’s and Trae’s prohibit scripted or plugin-based claiming, and there is no public check-in API. This plugin only opens the official entry, shows steps and records your local confirmation; it never simulates clicks or calls private APIs.')))
         }))
     }
@@ -728,6 +807,7 @@ window.__ModuleLoader__.load({
       const pendingKey = [...current].sort().join(',')
       const dirty = pendingKey !== activeKey
       const [customName, setCustomName] = React.useState('')
+      const [customKind, setCustomKind] = React.useState('cli')
       const [customExe, setCustomExe] = React.useState('')
       const [customArgs, setCustomArgs] = React.useState('')
       const [customProfile, setCustomProfile] = React.useState('general')
@@ -764,9 +844,9 @@ window.__ModuleLoader__.load({
         if (!customName.trim()) { setFormError(t('请填写名称。', 'Please enter a name.')); return }
         if (!customExe.trim()) { setFormError(t('请填写可执行文件路径。', 'Please enter the executable path.')); return }
         const result = await perform('addCustomAgent', {
-          name: customName, executable: customExe, extraArgs: customArgs, profile: customProfile,
+          name: customName, kind: customKind, executable: customExe, extraArgs: customArgs, profile: customProfile,
         }, () => t('已添加自定义 Agent 并启用。', 'Custom agent added and selected.'))
-        if (result) { setCustomName(''); setCustomExe(''); setCustomArgs(''); setCustomProfile('general') }
+        if (result) { setCustomName(''); setCustomExe(''); setCustomArgs(''); setCustomProfile('general'); setCustomKind('cli') }
       }
       const renderRow = agent => {
         const checked = current.has(agent.id)
@@ -785,6 +865,7 @@ window.__ModuleLoader__.load({
               h('span', { className: `ah-status ${info.tone}` }, info.label),
               agent.isNew ? h('span', { className: 'ah-tag' }, t('新发现', 'New')) : null,
               agent.custom ? h('span', { className: 'ah-tag' }, t('自定义', 'Custom')) : null,
+              agent.custom && agent.customKind === 'desktop' ? h('span', { className: 'ah-tag' }, t('桌面应用', 'Desktop app')) : null,
               agent.discovered ? h('span', { className: 'ah-tag' }, t('桌面发现', 'Discovered')) : null),
             h('div', { className: 'ah-manage-desc' },
               agent.benefit ? h('span', { className: 'ah-chip' }, t(`每日福利：${agent.benefit.title}`, `Daily perk: ${agent.benefit.titleEn || agent.benefit.title}`)) : null,
@@ -819,15 +900,19 @@ window.__ModuleLoader__.load({
           h('summary', null, t(`未检测到的 Agent（${missing.length}）`, `Not detected (${missing.length})`)),
           h('div', { className: 'ah-stack', style: { marginTop: '7px' } }, ...missing.map(renderRow))) : null,
         h('details', { className: 'ah-settings-card', style: { marginTop: '4px' } },
-          h('summary', null, h('span', null, t('添加自定义 CLI Agent', 'Add a custom CLI agent')), h('span', { className: 'ah-chev', 'aria-hidden': true }, '▸')),
+          h('summary', null, h('span', null, t('添加未被检测到的 Agent（自定义 CLI / 桌面应用）', 'Add an undetected agent (custom CLI / desktop app)')), h('span', { className: 'ah-chev', 'aria-hidden': true }, '▸')),
           h('form', { className: 'ah-settings-body', onSubmit: addCustom },
-            h('div', { className: 'ah-hint' }, t('遇到没有内置适配器的新 Agent 时使用：填它的无头 CLI 可执行文件和启动参数，提示词会通过 stdin 传入，参数按行原样传递、不经过 shell。', 'Use this for an agent without a built-in adapter: provide its headless CLI executable and arguments; the prompt is passed through stdin and arguments are passed line by line without a shell.')),
+            h('div', { className: 'ah-hint' }, t('探测不可能覆盖所有软件：没被识别出来的 Agent 可以手动加进来。选「CLI」时填无头命令行程序与参数（提示词经 stdin 传入）；选「桌面应用」时填 exe 路径，仅支持打开应用、校准额度和挂每日福利。', 'Detection cannot cover every app: add any missed agent manually. Choose “CLI” for a headless executable and arguments (prompt via stdin); choose “Desktop app” for an exe path, which supports open-app, manual quota and daily perks only.')),
             h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('名称', 'Name')),
-              h('input', { className: 'ah-input', type: 'text', value: customName, maxLength: 60, placeholder: t('例如：Windsurf CLI', 'e.g. Windsurf CLI'), onChange: event => setCustomName(event.target.value) })),
-            h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('可执行文件', 'Executable')),
+              h('input', { className: 'ah-input', type: 'text', value: customName, maxLength: 60, placeholder: t('例如：Windsurf CLI 或 某桌面 Agent', 'e.g. Windsurf CLI or Some Desktop Agent'), onChange: event => setCustomName(event.target.value) })),
+            h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('类型', 'Type')),
+              h('select', { className: 'ah-select', value: customKind, onChange: event => setCustomKind(event.target.value) },
+                h('option', { value: 'cli' }, t('CLI（可无头派发，提示词经 stdin 传入）', 'CLI (headless dispatch, prompt via stdin)')),
+                h('option', { value: 'desktop' }, t('桌面应用（仅打开/福利，不自动派发）', 'Desktop app (open/perks only, no auto-dispatch)')),)),
+            h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, customKind === 'desktop' ? t('桌面应用可执行文件', 'Desktop app executable') : t('可执行文件', 'Executable')),
               h('input', { className: 'ah-input ah-mono', type: 'text', value: customExe, placeholder: t('例如：C:\\\\path\\\\to\\\\agent.exe', 'e.g. C:\\\\path\\\\to\\\\agent.exe'), onChange: event => setCustomExe(event.target.value) })),
-            h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('额外参数（每行一个）', 'Extra arguments (one per line)')),
-              h('textarea', { className: 'ah-textarea', style: { minHeight: '52px', fontFamily: 'ui-monospace,SFMono-Regular,Consolas,monospace', fontSize: '11px' }, value: customArgs, placeholder: t('例如：-p', 'e.g. -p'), onChange: event => setCustomArgs(event.target.value) })),
+            customKind === 'cli' ? h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('额外参数（每行一个）', 'Extra arguments (one per line)')),
+              h('textarea', { className: 'ah-textarea', style: { minHeight: '52px', fontFamily: 'ui-monospace,SFMono-Regular,Consolas,monospace', fontSize: '11px' }, value: customArgs, placeholder: t('例如：-p', 'e.g. -p'), onChange: event => setCustomArgs(event.target.value) })) : null,
             h('label', { className: 'ah-field' }, h('span', { className: 'ah-label' }, t('能力类型', 'Capability')),
               h('select', { className: 'ah-select', value: customProfile, onChange: event => setCustomProfile(event.target.value) },
                 h('option', { value: 'general' }, t('通用', 'General')),

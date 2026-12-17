@@ -66,6 +66,7 @@ function defaultState() {
     manualQuotas: {},
     tasks: [],
     benefits: {},
+    benefitConfig: {},
     selection: { configured: false, selectedIds: [], knownIds: [] },
     customAgents: [],
   }
@@ -86,12 +87,33 @@ function normalizeState(raw) {
       .map(item => ({
         id: item.id,
         name: clip(item.name ?? '自定义 Agent', 60),
+        kind: item.kind === 'desktop' ? 'desktop' : 'cli',
         executable: typeof item.executable === 'string' ? item.executable : '',
         extraArgs: Array.isArray(item.extraArgs) ? item.extraArgs.filter(arg => typeof arg === 'string') : [],
         profile: Object.prototype.hasOwnProperty.call(CUSTOM_PROFILES, item.profile) ? item.profile : 'general',
         createdAt: Number(item.createdAt) || now(),
       }))
     : []
+  const benefitConfig = {}
+  if (raw.benefitConfig && typeof raw.benefitConfig === 'object') {
+    for (const [agentId, value] of Object.entries(raw.benefitConfig)) {
+      if (!value || typeof value !== 'object') continue
+      const title = clip(String(value.title ?? '').trim(), 120)
+      if (!title) continue
+      const steps = Array.isArray(value.steps) ? value.steps.filter(step => typeof step === 'string' && step.trim()).slice(0, 12).map(step => clip(step.trim(), 500)) : []
+      benefitConfig[agentId] = {
+        title,
+        titleEn: clip(String(value.titleEn ?? value.title ?? '').trim(), 120) || title,
+        reward: clip(String(value.reward ?? '').trim(), 600),
+        rewardEn: clip(String(value.rewardEn ?? value.reward ?? '').trim(), 600),
+        docUrl: typeof value.docUrl === 'string' ? clip(value.docUrl.trim(), 500) : '',
+        steps,
+        stepsEn: Array.isArray(value.stepsEn) && value.stepsEn.length ? value.stepsEn.filter(step => typeof step === 'string' && step.trim()).slice(0, 12).map(step => clip(step.trim(), 500)) : steps,
+        schedule: 'daily',
+        updatedAt: Number(value.updatedAt) || now(),
+      }
+    }
+  }
   return {
     ...base,
     version: 2,
@@ -101,6 +123,7 @@ function normalizeState(raw) {
     manualQuotas: raw.manualQuotas && typeof raw.manualQuotas === 'object' ? raw.manualQuotas : {},
     tasks: Array.isArray(raw.tasks) ? raw.tasks.filter(task => task && typeof task === 'object' && typeof task.id === 'string') : [],
     benefits: raw.benefits && typeof raw.benefits === 'object' ? raw.benefits : {},
+    benefitConfig,
     selection: {
       configured: selectionRaw.configured === true,
       selectedIds,
@@ -373,6 +396,7 @@ export class AgentHubService {
   _agentDefs(detection) {
     const defs = AGENT_CATALOG.map(agent => ({ ...agent, source: 'builtin', custom: false }))
     for (const custom of this.state.customAgents) {
+      const isDesktop = custom.kind === 'desktop'
       defs.push({
         id: custom.id,
         name: custom.name,
@@ -384,13 +408,18 @@ export class AgentHubService {
         cliCommands: [],
         appExeNames: [],
         appNames: null,
-        appHint: '',
-        cliHint: '自定义 CLI：提示词经 stdin 传入，额外参数按「设置」里的列表原样传递',
-        cliHintEn: 'Custom CLI: prompt is passed through stdin; extra arguments are passed as-is',
+        appHint: custom.name,
+        cliHint: isDesktop
+          ? '自定义桌面应用：仅支持打开应用与记录福利，不进入自动派发'
+          : '自定义 CLI：提示词经 stdin 传入，额外参数按「设置」里的列表原样传递',
+        cliHintEn: isDesktop
+          ? 'Custom desktop app: open-only, not part of automatic dispatch'
+          : 'Custom CLI: prompt is passed through stdin; extra arguments are passed as-is',
         defaultUnit: '次',
         quotaPeriod: 'monthly',
         source: 'custom',
         custom: true,
+        kind: custom.kind === 'desktop' ? 'desktop' : 'cli',
         profile: custom.profile || 'general',
         executable: custom.executable || '',
         extraArgs: Array.isArray(custom.extraArgs) ? custom.extraArgs : [],
@@ -423,7 +452,10 @@ export class AgentHubService {
   }
 
   _executableFor(def, detection, config) {
-    if (def.source === 'custom') return existsFile(def.executable) ? def.executable : ''
+    if (def.source === 'custom') {
+      if (def.kind === 'desktop') return ''
+      return existsFile(def.executable) ? def.executable : ''
+    }
     if (def.source === 'discovered') return ''
     const override = typeof config.executable === 'string' ? config.executable.trim() : ''
     if (override) return existsFile(override) ? override : ''
@@ -431,9 +463,50 @@ export class AgentHubService {
   }
 
   _appFor(def, detection) {
-    if (def.source === 'custom') return { installed: false, path: '' }
+    if (def.source === 'custom') {
+      if (def.kind === 'desktop') return { installed: existsFile(def.executable), path: def.executable || '' }
+      return { installed: false, path: '' }
+    }
     if (def.source === 'discovered') return { installed: true, path: def.appPath || '' }
     return detection.apps?.[def.id] || { installed: false, path: '' }
+  }
+
+  /**
+   * Effective daily-benefit definition for an agent: built-in metadata merged
+   * with the user's local override, or a user-created benefit when the agent
+   * has no built-in one. This is what makes perks configurable/correctable.
+   */
+  _effectiveBenefit(def) {
+    const override = this.state.benefitConfig[def.id]
+    const base = benefitDto(def.benefit) || {
+      id: `custom-${def.id}`,
+      title: '',
+      titleEn: '',
+      schedule: 'daily',
+      reward: '',
+      rewardEn: '',
+      docUrl: '',
+      steps: [],
+      stepsEn: [],
+    }
+    if (!override) {
+      if (!def.benefit) return null
+      return { ...base, customized: false, hasDefault: true }
+    }
+    const steps = override.steps?.length ? override.steps : base.steps
+    return {
+      id: base.id,
+      title: override.title || base.title,
+      titleEn: override.titleEn || base.titleEn || override.title || base.title,
+      schedule: 'daily',
+      reward: override.reward || base.reward,
+      rewardEn: override.rewardEn || base.rewardEn || override.reward || base.reward,
+      docUrl: override.docUrl !== undefined ? override.docUrl : base.docUrl,
+      steps,
+      stepsEn: override.stepsEn?.length ? override.stepsEn : (steps.length ? steps : base.stepsEn),
+      customized: true,
+      hasDefault: Boolean(def.benefit),
+    }
   }
 
   _agentDto(def, detection) {
@@ -442,7 +515,7 @@ export class AgentHubService {
     const executable = this._executableFor(def, detection, config)
     const app = this._appFor(def, detection)
     const enabled = config.enabled !== false
-    const dispatchSupported = def.source === 'custom' || (def.source === 'builtin' && Boolean(ADAPTERS[id]))
+    const dispatchSupported = def.source === 'custom' ? def.kind !== 'desktop' : (def.source === 'builtin' && Boolean(ADAPTERS[id]))
     const runnable = Boolean(executable) && enabled && dispatchSupported
     const installed = Boolean(executable) || app.installed
     const selectionConfigured = this.state.selection.configured === true
@@ -457,7 +530,7 @@ export class AgentHubService {
       ? (Array.isArray(config.extraArgs) ? normalizeArgsSafe(config.extraArgs) : (def.extraArgs || []))
       : (Array.isArray(config.extraArgs) ? config.extraArgs : [])
     let connectionError = detection.errors?.[id] || ''
-    if (def.source === 'custom' && !executable) connectionError = `自定义可执行文件不存在：${def.executable || '（未填写）'}`
+    if (def.source === 'custom' && !installed) connectionError = `自定义${def.kind === 'desktop' ? '应用' : '可执行文件'}不存在：${def.executable || '（未填写）'}`
     let status
     if (running.length > 0) status = 'running'
     else if (!enabled) status = 'disabled'
@@ -478,6 +551,7 @@ export class AgentHubService {
         .map(([type]) => type),
       source: def.source || 'builtin',
       custom: Boolean(def.custom),
+      customKind: def.source === 'custom' ? (def.kind || 'cli') : null,
       discovered: Boolean(def.discovered),
       profile: def.profile || null,
       selected,
@@ -518,7 +592,7 @@ export class AgentHubService {
         error: latest.error ?? null,
         summary: clip(latest.summary ?? '', 300),
       } : null,
-      benefit: benefitDto(def.benefit),
+      benefit: this._effectiveBenefit(def),
       status,
     }
   }
@@ -579,6 +653,8 @@ export class AgentHubService {
         openedAt: record.openedAt ?? null,
         appInstalled: Boolean(agent.appInstalled),
         appPath: agent.appPath || '',
+        customized: Boolean(agent.benefit.customized),
+        hasDefault: agent.benefit.hasDefault !== false,
         claimMode: 'assist-open',
         automated: false,
       })
@@ -972,15 +1048,16 @@ export class AgentHubService {
     if (this.state.customAgents.length >= MAX_CUSTOM_AGENTS) throw new UserError(`最多添加 ${MAX_CUSTOM_AGENTS} 个自定义 Agent。`)
     const name = clip(String(payload.name ?? '').trim(), 60)
     if (!name) throw new UserError('请填写自定义 Agent 的名称。')
+    const kind = payload.kind === 'desktop' ? 'desktop' : 'cli'
     const rawExe = String(payload.executable ?? '').trim().replace(/^"(.*)"$/, '$1')
-    if (!rawExe) throw new UserError('请填写可执行文件路径。')
+    if (!rawExe) throw new UserError(kind === 'desktop' ? '请填写桌面应用的可执行文件路径。' : '请填写可执行文件路径。')
     if (rawExe.length > 1000) throw new UserError('可执行文件路径过长。')
     const executable = path.resolve(rawExe)
     if (!existsFile(executable)) throw new UserError(`找不到可执行文件：${executable}`)
-    const extraArgs = payload.extraArgs === undefined ? [] : normalizeArgs(payload.extraArgs)
+    const extraArgs = kind === 'desktop' || payload.extraArgs === undefined ? [] : normalizeArgs(payload.extraArgs)
     const profile = Object.prototype.hasOwnProperty.call(CUSTOM_PROFILES, payload.profile) ? payload.profile : 'general'
     const id = `custom-${randomUUID().slice(0, 8)}`
-    this.state.customAgents.push({ id, name, executable, extraArgs, profile, createdAt: now() })
+    this.state.customAgents.push({ id, name, kind, executable, extraArgs, profile, createdAt: now() })
     if (this.state.selection.configured) {
       if (!this.state.selection.selectedIds.includes(id)) this.state.selection.selectedIds.push(id)
       if (!this.state.selection.knownIds.includes(id)) this.state.selection.knownIds.push(id)
@@ -1082,9 +1159,57 @@ export class AgentHubService {
     return { snapshot: await this.getSnapshot(sessionId) }
   }
 
+  async saveBenefitConfig(sessionId, payload = {}) {
+    const { def } = await this._requireDef(payload.agentId)
+    const raw = payload.benefit && typeof payload.benefit === 'object' ? payload.benefit : {}
+    const title = clip(String(raw.title ?? '').trim(), 120)
+    if (!title) throw new UserError('请填写福利标题。')
+    const reward = clip(String(raw.reward ?? '').trim(), 600)
+    let docUrl = String(raw.docUrl ?? '').trim()
+    if (docUrl) {
+      if (docUrl.length > 500) throw new UserError('官方链接过长。')
+      if (!/^https?:\/\//i.test(docUrl)) throw new UserError('官方链接需以 http:// 或 https:// 开头。')
+    } else {
+      docUrl = ''
+    }
+    let steps = raw.steps
+    if (typeof steps === 'string') steps = steps.split(/\r?\n/)
+    if (!Array.isArray(steps)) steps = []
+    steps = steps.filter(step => typeof step === 'string').map(step => step.trim()).filter(Boolean)
+    if (steps.length > 12) throw new UserError('领取步骤过多（最多 12 步）。')
+    if (steps.some(step => step.length > 500)) throw new UserError('单条领取步骤过长。')
+    const titleEn = clip(String(raw.titleEn ?? '').trim() || title, 120)
+    const rewardEn = clip(String(raw.rewardEn ?? '').trim() || reward, 600)
+    const stepsEnRaw = typeof raw.stepsEn === 'string' ? raw.stepsEn.split(/\r?\n/) : raw.stepsEn
+    const stepsEn = Array.isArray(stepsEnRaw)
+      ? stepsEnRaw.filter(step => typeof step === 'string').map(step => step.trim()).filter(Boolean).slice(0, 12).map(step => clip(step, 500))
+      : []
+    this.state.benefitConfig[def.id] = {
+      title,
+      titleEn,
+      reward,
+      rewardEn,
+      docUrl,
+      steps: steps.map(step => clip(step, 500)),
+      stepsEn: stepsEn.length ? stepsEn : steps.map(step => clip(step, 500)),
+      schedule: 'daily',
+      updatedAt: now(),
+    }
+    this._persistSync()
+    return { snapshot: await this.getSnapshot(sessionId) }
+  }
+
+  async resetBenefitConfig(sessionId, payload = {}) {
+    const { def } = await this._requireDef(payload.agentId)
+    delete this.state.benefitConfig[def.id]
+    this._persistSync()
+    return { snapshot: await this.getSnapshot(sessionId) }
+  }
+
   async markBenefit(sessionId, payload = {}) {
     const { def } = await this._requireDef(payload.agentId)
-    if (!def.benefit) throw new UserError('这个 Agent 没有登记的每日福利。')
+    const benefit = this._effectiveBenefit(def)
+    if (!benefit) throw new UserError('这个 Agent 没有登记的每日福利；请先在福利页添加。')
     const date = localDateKey()
     const key = `${def.id}:${date}`
     const existing = this.state.benefits[key] || {}
@@ -1095,7 +1220,7 @@ export class AgentHubService {
       if (next.openedAt) this.state.benefits[key] = next
       else delete this.state.benefits[key]
     } else {
-      this.state.benefits[key] = { ...existing, claimed: true, claimedAt: now(), title: def.benefit.title }
+      this.state.benefits[key] = { ...existing, claimed: true, claimedAt: now(), title: benefit.title }
     }
     this._persistSync()
     return { snapshot: await this.getSnapshot(sessionId) }
