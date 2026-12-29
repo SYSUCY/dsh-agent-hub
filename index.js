@@ -25,6 +25,43 @@ function asObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 }
 
+/**
+ * Normalize a tool result into lossless JSON: DSH 0.4 rejects undefined
+ * properties, non-finite numbers and -0 in tool output. Objects keep plain
+ * prototypes, arrays are dense and undefined entries become null.
+ */
+function toLossless(value, seen) {
+  if (value === null) return null
+  const type = typeof value
+  if (type === 'boolean' || type === 'string') return value
+  if (type === 'number') {
+    if (!Number.isFinite(value)) return null
+    return Object.is(value, -0) ? 0 : value
+  }
+  if (type === 'bigint') return String(value)
+  if (type !== 'object') return undefined
+  const stack = seen || new Set()
+  if (stack.has(value)) return '[Circular]'
+  stack.add(value)
+  try {
+    if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : null
+    if (Array.isArray(value)) {
+      return value.map(item => {
+        const next = toLossless(item, stack)
+        return next === undefined ? null : next
+      })
+    }
+    const out = {}
+    for (const key of Object.keys(value)) {
+      const next = toLossless(value[key], stack)
+      if (next !== undefined) out[key] = next
+    }
+    return out
+  } finally {
+    stack.delete(value)
+  }
+}
+
 function makeTool(definition) {
   return {
     name: definition.name,
@@ -35,7 +72,7 @@ function makeTool(definition) {
     isConcurrencySafe: () => false,
     async execute(args, exec) {
       try {
-        return await definition.run(asObject(args), exec)
+        return toLossless(await definition.run(asObject(args), exec))
       } catch (error) {
         throw new Error(error instanceof Error ? error.message : String(error))
       }
@@ -142,7 +179,7 @@ function registerTools(ctx, service) {
     }),
     makeTool({
       name: 'agent_hub_dispatch',
-      description: '把任务派发给一个已连接的本机 Agent CLI。省略 agentId 时使用 DSH 推荐且当前可执行的 Agent；显式 agentId 时尊重用户选择。默认只读模式；可写任务默认在独立的 git worktree 分支中执行（不弄脏当前工作区）。Agent 忙碌时默认排队（queue），失败/超时时默认按备选顺序自动改派（fallback）；可用 dependsOn 指定前置任务。外部 Agent 运行在 DSH 沙箱之外，请确认任务范围。',
+      description: '把任务派发给一个已连接的本机 Agent CLI。省略 agentId 时使用 DSH 推荐且当前可执行的 Agent；显式 agentId 时尊重用户选择。默认只读模式；可写任务默认在独立的 git worktree 分支中执行（不弄脏当前工作区）。Agent 忙碌时默认排队（queue），失败/超时时默认按备选顺序自动改派（fallback）；可用 dependsOn 指定前置任务。外部 Agent 运行在 DSH 沙箱之外，请确认任务范围。注意：本次返回的 agentName 只是启动时的 Agent，任务失败后可能已自动改派；向用户汇报完成前请调用 agent_hub_status 查看 tasks[].agentName 与 attempts，确认最终执行者。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -196,7 +233,8 @@ function registerTools(ctx, service) {
               reasons: item.reasons,
             })),
           },
-          next: '查看执行进度请调用 agent_hub_status。',
+          next: '查看执行进度请调用 agent_hub_status 查看 tasks[].status、agentName 与 attempts。',
+          note: '本次返回的 agentName 是任务启动时的 Agent。若该 Agent 失败或超时，任务会自动改派给备选 Agent；请以 agent_hub_status 返回的 tasks[].agentName / attempts 为准，不要直接把启动时的 agentName 当作最终执行者汇报。',
         }
       },
     }),

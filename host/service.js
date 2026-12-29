@@ -2254,7 +2254,7 @@ export class AgentHubService {
           planName: agent.quota.planName || null,
           pace: agent.quota.pace || null,
           trend: agent.quota.trend || null,
-          windows: agent.quota.windows,
+          windows: Array.isArray(agent.quota.windows) ? agent.quota.windows : null,
         } : null,
         quotaProbe: agent.quotaProbe,
         runningCount: agent.runningCount,

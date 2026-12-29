@@ -2,7 +2,7 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.9.0（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.9.1（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
 
 <p align="center">
   <img src="docs/preview-overview.png" width="360" alt="总览：额度节奏、提醒与趋势" />
@@ -201,6 +201,8 @@
 | `agent_hub_select_agents` | 仅在用户明确要求时保存勾选集合 |
 
 另外提供宿主斜杠命令 `/dispatch`（见上节），不会作为模型消息发送。
+
+> 0.9.1 修复：所有工具输出在返回前都会做 lossless JSON 归一化（`undefined` 字段、`-0`、非有限数字、Date 等都会被清理），修复 DSH 0.4 下 `agent_hub_status` 因 WorkBuddy 额度对象缺少 `windows` 字段而报 `value is not lossless JSON` 的问题；`agent_hub_dispatch` 说明与返回新增提示：返回的 `agentName` 只是启动时的 Agent，任务失败自动改派后应以 `agent_hub_status` 的 `tasks[].agentName` / `attempts` 为准。
 
 ## 安全与限制
 
