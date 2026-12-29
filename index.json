@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Agent Hub index",
+    "zh": "Agent Hub 插件索引"
+  },
+  "description": {
+    "en": "Plugin index for Agent Hub and related DSH plugins.",
+    "zh": "Agent Hub 及相关 DSH 插件的插件索引。"
+  },
+  "plugins": [
+    {
+      "name": "@sysucy/agent-hub",
+      "title": {
+        "en": "Agent Hub · Multi-agent workbench",
+        "zh": "Agent Hub · 多 Agent 调度台"
+      },
+      "description": {
+        "en": "Discovers 42 built-in local agent types plus desktop shortcuts and lets users pick the ones they use. Read-only official quota probes with pace, reset countdowns, trend and alerts; local session-log usage stats; task dispatch with editable capability profiles, explainable routing and fallback chains, queueing, multi-task dependency DAGs, automatic fallback on failure, isolated git worktrees, changed-file reports and follow-up tasks; a /dispatch slash command in the DSH composer and a per-conversation dispatch status dock above the input showing running/queued/recent tasks for the current chat; daily perks with one-click official entries. Never auto-claims, invents balances or stores tokens.",
+        "zh": "自动发现本机已安装的 42 类 Agent 与桌面快捷方式，由用户勾选常用项；只读读取官方额度（Codex、Claude Code、WorkBuddy、Qoder、ZCode 智谱 Coding Plan、Kimi），显示额度消耗节奏、重置倒计时、趋势与预警，并聚合本机会话日志统计用量；任务派发支持能力档案、自动路由与备选链、排队、多任务依赖 DAG、失败自动改派、独立 git worktree 隔离、结果文件清单与追问续作；可在 DSH 输入框用 /dispatch 直接派发，并在会话输入框上方显示当前对话的派发状态条；内置 5 个每日免费福利与一键打开官方入口，福利与 Agent 均可自行增删修改。不自动代签、不编造余额、不保存 token。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNiIgaGVpZ2h0PSIzNiIgdmlld0JveD0iMCAwIDM2IDM2IiBmaWxsPSJub25lIj4KICA8cGF0aCBkPSJNMTggMTggOS40IDkuNU0xOCAxOGw5LThNMTggMThsNi44IDkuMiIgc3Ryb2tlPSIjNkY4Q0I1IiBzdHJva2Utd2lkdGg9IjEuNyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBvcGFjaXR5PSIuNzIiLz4KICA8Y2lyY2xlIGN4PSIxOCIgY3k9IjE4IiByPSI0LjciIGZpbGw9IiMyRjdERjYiLz4KICA8Y2lyY2xlIGN4PSIxOCIgY3k9IjE4IiByPSIxLjkiIGZpbGw9IiNmZmYiIG9wYWNpdHk9Ii45Ii8+CiAgPGNpcmNsZSBjeD0iOSIgY3k9IjkiIHI9IjMuMSIgZmlsbD0iI0U5RjJGRiIgc3Ryb2tlPSIjMkY3REY2IiBzdHJva2Utd2lkdGg9IjEuOSIvPgogIDxjaXJjbGUgY3g9IjI3LjIiIGN5PSIxMC40IiByPSIzLjEiIGZpbGw9IiNGMEVCRkYiIHN0cm9rZT0iIzZFNTZDRiIgc3Ryb2tlLXdpZHRoPSIxLjkiLz4KICA8Y2lyY2xlIGN4PSIyNC44IiBjeT0iMjcuMiIgcj0iMy4xIiBmaWxsPSIjRTZGN0YxIiBzdHJva2U9IiMwRkEzN0YiIHN0cm9rZS13aWR0aD0iMS45Ii8+Cjwvc3ZnPgo=",
+      "author": "SYSUCY",
+      "homepage": "https://github.com/SYSUCY/dsh-agent-hub#readme",
+      "repository": {
+        "url": "https://github.com/SYSUCY/dsh-agent-hub"
+      },
+      "versions": [
+        {
+          "version": "0.10.0",
+          "publishTimestamp": 1798546396,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": "^0.4.0-rc.1"
+          }
+        }
+      ]
+    }
+  ]
+}

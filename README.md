@@ -2,7 +2,7 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.9.2（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.10.0（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
 
 <p align="center">
   <img src="docs/preview-overview.png" width="360" alt="总览：额度节奏、提醒与趋势" />
@@ -218,7 +218,7 @@
 ## 安装与开发
 
 - 包名：`@sysucy/agent-hub`，类型：ESM，无第三方运行时依赖（仅使用 Node 内置模块）。GitHub：<https://github.com/SYSUCY/dsh-agent-hub>。
-- **DSH 兼容范围**：`engines.dsh` 为 `^0.3.0-rc.3 || ^0.4.0-rc.1`（当前已在 DSH 0.4.0-rc.1 上核对：宿主服务、右侧栏 slot 与插件清单格式均未变）。DSH 每次升级 minor 版本（如 0.5）时，预发布版本不会匹配旧范围，需要实测后把对应 `^0.x.0-rc.1` 加进 `engines.dsh`，再发一个 patch 版本。
+- **DSH 兼容范围**：`engines.dsh` 为 `^0.4.0-rc.1`（只声明已在 DSH 0.4.0-rc.1 上实测的版本线；宿主服务、右侧栏 slot、`commands`、`conversation.input.dock` 与插件清单格式均已核对）。DSH 每次升级 minor 版本（如 0.5）时，预发布版本不会匹配旧范围，需要实测后把对应 `^0.x.0-rc.1` 加进 `engines.dsh`，再发一个 patch 版本。
 - 目录结构：
   - `index.js`：Host 入口（工具注册、Web 路由）
   - `host/catalog.js`：内置 Agent、能力预设、福利元数据
@@ -228,13 +228,22 @@
   - `host/quota-probes.js` / `host/agent-quota-probes.js`：Claude Code 与 WorkBuddy / Qoder / 智谱 / Kimi 的官方只读额度探测
   - `host/quota-pace.js`：额度节奏（已用 vs 时间进度）、重置倒计时、趋势与预计耗尽
   - `host/usage-stats.js`：本机会话日志的 Token / 积分统计（Claude Code / Codex / WorkBuddy / Qoder / DSH）
-  - `docs/`：README 界面预览图（由真实组件渲染的示例快照）
+  - `host/dispatch-command.js`：`/dispatch` 参数解析（纯函数）；`host/lossless.js`：工具输出 lossless JSON 归一化
+  - `docs/`：README 界面预览图（由真实组件渲染的示例快照）、`docs/DETAIL*.md` 与 `docs/preview.svg`（插件详情页用的 16:9 预览）
+  - `tests/`：`node --test` 回归测试；`scripts/`：检查与市场索引生成脚本
   - `client.js`：右侧栏 UI（React，无构建步骤）
+  - `index.json`：DSH 插件市场索引；`CHANGELOG.md` / `PRIVACY.md` / `RELEASING.md`：变更、隐私与发布说明
 - 本地安装：在 DSH 插件管理中选择本地目录，或用 `plugin_manager` 的 `install_bundle` 指向本目录；安装/更新后重启或重载 DSH 生效。
-- 自测建议：
-  - `node --check index.js client.js host/*.js`
-  - 在临时 `DSH_HOME` 下实例化 `AgentHubService`，验证 `getSnapshot` / `saveSelection` / `addCustomAgent` / `route`（不触碰真实状态文件）
-  - 重新扫描确认本机识别出的 Agent 列表与状态
+- 质量检查与测试（无第三方依赖）：
+  - `npm run check`：所有 JS 语法检查 + 元数据 JSON 解析
+  - `npm test`：Node 内置测试运行器，覆盖路由、额度节奏、任务队列/改派/DAG/取消/会话派发/worktree、lossless JSON、`/dispatch` 解析、插件入口和 Client slot 注册
+  - CI：`.github/workflows/ci.yml` 在 push / PR 时运行上述两项
+- 隐私说明：见 [PRIVACY.md](PRIVACY.md)；本插件不上传遥测，不保存任何 API Key / OAuth token，凭据仅用于单次只读查询。
+- 发布与上架：见 [RELEASING.md](RELEASING.md)。仓库根目录的 `index.json` 是 DSH 插件市场 format 1 索引，更新版本时运行 `npm run market:index`；在 DSH 插件页的「发现」中添加索引源 `https://raw.githubusercontent.com/SYSUCY/dsh-agent-hub/main/index.json`（或 Git 源 `https://github.com/SYSUCY/dsh-agent-hub.git`）即可看到并安装本插件。
+
+## 变更记录
+
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本 v0.10.0。
 
 ## License
 

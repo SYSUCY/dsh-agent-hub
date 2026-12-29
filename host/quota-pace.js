@@ -26,8 +26,8 @@ export function windowMsForWindow(window) {
   if (Number.isFinite(minutes) && minutes > 0) return minutes * 60 * 1000
   const label = `${window.label || ''} ${window.labelEn || ''} ${window.key || ''}`.toLowerCase()
   if (!label.trim()) return null
-  if (/5\s*(小时|hour)/.test(label) || /five[_-]?hour/.test(label)) return 5 * HOUR_MS
-  if (/(7\s*(天|day)|每周|weekly|week)/.test(label) || /seven[_-]?day/.test(label)) return 7 * DAY_MS
+  if (/5\s*[-_]?\s*(小时|hour)/.test(label) || /five[_-]?hour/.test(label)) return 5 * HOUR_MS
+  if (/(7\s*[-_]?\s*(天|day)|每周|weekly|week)/.test(label) || /seven[_-]?day/.test(label)) return 7 * DAY_MS
   if (/(30\s*(天|day)|每月|monthly|month)/.test(label)) return 30 * DAY_MS
   if (/(每日|daily|24\s*(小时|hour)|1\s*天)/.test(label) || /day/.test(label)) return DAY_MS
   return null
