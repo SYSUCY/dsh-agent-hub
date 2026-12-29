@@ -1652,7 +1652,10 @@ export class AgentHubService {
     this._scheduleDrain()
   }
 
-  async cancelTask(sessionId, taskId) {
+  async cancelTask(sessionId, target) {
+    const taskId = typeof target === 'string'
+      ? target
+      : (target && typeof target === 'object' && typeof target.taskId === 'string' ? target.taskId : '')
     const task = this.state.tasks.find(item => item.id === taskId)
     if (!task) throw new UserError('找不到这个任务。')
     if (TERMINAL.has(task.status)) throw new UserError('这个任务已经结束。')
