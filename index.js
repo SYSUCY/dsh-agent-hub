@@ -9,7 +9,7 @@
 import { AgentHubService, UserError } from './host/service.js'
 
 export const name = 'agent-hub'
-export const inject = ['tools', 'webServer', 'subprocess', 'agents', 'workingDirectory']
+export const inject = ['tools', 'commands', 'webServer', 'subprocess', 'agents', 'workingDirectory']
 
 const ROUTE_PREFIX = '/plugins/agent-hub'
 const MAX_BODY = 512 * 1024
@@ -413,6 +413,150 @@ function registerTools(ctx, service) {
   for (const definition of definitions) ctx.effect(() => ctx.tools.register(definition))
 }
 
+
+const DISPATCH_USAGE = [
+  '用法：/dispatch [选项] <任务描述>',
+  '  -a, --agent <id或名称>   指定 Agent（省略则按能力/额度/负载自动路由）',
+  '  -w, --write             可写模式（默认只读）',
+  '  --cwd <目录>            指定工作目录（默认当前会话工作区）',
+  '  --type <类型>           coding / office / research / writing / general',
+  '  --priority <策略>       balanced / quality / quota',
+  '  --no-fallback           失败时不自动改派',
+  '  --no-queue              Agent 忙碌时不排队、直接报错',
+  '  --no-worktree           可写任务不使用独立 git worktree',
+  '  --timeout <秒>          任务超时',
+].join('\n')
+
+function tokenizeCommandLine(input) {
+  const tokens = []
+  let current = ''
+  let quote = null
+  let started = false
+  for (const ch of String(input)) {
+    if (quote) {
+      if (ch === quote) quote = null
+      else current += ch
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; started = true; continue }
+    if (/\s/.test(ch)) {
+      if (started || current) { tokens.push(current); current = ''; started = false }
+      continue
+    }
+    current += ch
+    started = true
+  }
+  if (quote) throw new UserError('引号没有闭合。')
+  if (started || current) tokens.push(current)
+  return tokens
+}
+
+function parseDispatchArgs(rawInput) {
+  const tokens = tokenizeCommandLine(rawInput)
+  const options = { mode: 'read-only', queue: true, fallback: true, isolate: 'auto' }
+  let promptStarted = false
+  const promptParts = []
+  const takeValue = (index, name) => {
+    if (index + 1 >= tokens.length) throw new UserError(`${name} 需要跟一个值。\n${DISPATCH_USAGE}`)
+    return tokens[index + 1]
+  }
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (promptStarted) { promptParts.push(token); continue }
+    if (token === '--') { promptStarted = true; promptParts.push(...tokens.slice(i + 1)); break }
+    if (token === '--help' || token === '-h') { options.help = true; continue }
+    if (token === '-a' || token === '--agent') { options.agent = takeValue(i, token); i++; continue }
+    if (token === '-w' || token === '--write') { options.mode = 'workspace-write'; continue }
+    if (token === '--read') { options.mode = 'read-only'; continue }
+    if (token === '--cwd') { options.cwd = takeValue(i, token); i++; continue }
+    if (token === '--type') { options.taskType = takeValue(i, token); i++; continue }
+    if (token === '--priority') { options.priority = takeValue(i, token); i++; continue }
+    if (token === '--timeout') { options.timeoutSeconds = Number(takeValue(i, token)); i++; continue }
+    if (token === '--no-fallback') { options.fallback = false; continue }
+    if (token === '--no-queue') { options.queue = false; continue }
+    if (token === '--no-worktree') { options.isolate = 'none'; continue }
+    if (token === '--worktree') { options.isolate = 'worktree'; continue }
+    if (token.startsWith('--agent=')) { options.agent = token.slice('--agent='.length); continue }
+    if (token.startsWith('--cwd=')) { options.cwd = token.slice('--cwd='.length); continue }
+    if (token.startsWith('--type=')) { options.taskType = token.slice('--type='.length); continue }
+    if (token.startsWith('--priority=')) { options.priority = token.slice('--priority='.length); continue }
+    if (token.startsWith('--timeout=')) { options.timeoutSeconds = Number(token.slice('--timeout='.length)); continue }
+    if (token.startsWith('-')) throw new UserError(`未知选项：${token}\n${DISPATCH_USAGE}`)
+    promptStarted = true
+    promptParts.push(token)
+  }
+  return { options, prompt: promptParts.join(' ').trim() }
+}
+
+const TASK_TYPE_VALUES = ['auto', 'coding', 'office', 'research', 'writing', 'general']
+const PRIORITY_VALUES = ['balanced', 'quality', 'quota']
+
+function registerCommands(ctx, service) {
+  ctx.effect(() => ctx.commands.register({
+    name: 'dispatch',
+    description: '通过 Agent Hub 把任务直接派发给本机 Agent（自动路由或指定 Agent）',
+    input: { hint: '[选项] <任务描述>，/dispatch -h 查看选项' },
+    async handler(invocation) {
+      try {
+        const { options, prompt } = parseDispatchArgs(invocation?.rawInput || '')
+        if (options.help) return { kind: 'success', text: DISPATCH_USAGE }
+        if (!prompt) return { kind: 'error', text: `请补上任务描述。\n${DISPATCH_USAGE}` }
+        if (options.taskType !== undefined && !TASK_TYPE_VALUES.includes(options.taskType)) {
+          return { kind: 'error', text: `未知任务类型：${options.taskType}（可选：${TASK_TYPE_VALUES.join(' / ')}）` }
+        }
+        if (options.priority !== undefined && !PRIORITY_VALUES.includes(options.priority)) {
+          return { kind: 'error', text: `未知优先级策略：${options.priority}（可选：${PRIORITY_VALUES.join(' / ')}）` }
+        }
+        if (options.timeoutSeconds !== undefined && (!Number.isFinite(options.timeoutSeconds) || options.timeoutSeconds <= 0)) {
+          return { kind: 'error', text: '超时时间需要是正数秒。' }
+        }
+        const sessionId = invocation?.agent?.id || invocation?.agent?.session?.id || ''
+        let agentId = options.agent
+        if (agentId) {
+          const snapshot = await service.getSnapshot(sessionId)
+          const needle = String(agentId).trim().toLowerCase()
+          const selected = snapshot.agents.find(agent => agent.id.toLowerCase() === needle || String(agent.name).toLowerCase() === needle)
+          if (selected) agentId = selected.id
+          else {
+            const unselected = (snapshot.allAgents || []).find(agent => agent.id.toLowerCase() === needle || String(agent.name).toLowerCase() === needle)
+            if (unselected) return { kind: 'error', text: `${unselected.name} 还没有启用：请在右侧栏 Agent Hub 的「Agent 管理」里勾选它，或到「设置」连接它的 CLI。` }
+            const available = snapshot.agents.map(agent => `${agent.name} (${agent.id})`).join('、') || '（无）'
+            return { kind: 'error', text: `找不到 Agent：${options.agent}。当前已启用：${available}` }
+          }
+        }
+        const result = await service.dispatchTask(sessionId, {
+          prompt,
+          agentId,
+          taskType: options.taskType,
+          priority: options.priority,
+          mode: options.mode,
+          cwd: options.cwd,
+          queue: options.queue,
+          fallback: options.fallback,
+          isolate: options.isolate,
+          timeoutMs: options.timeoutSeconds ? options.timeoutSeconds * 1000 : undefined,
+        })
+        const task = result.task || (result.snapshot?.tasks || []).find(item => item.id === result.taskId) || null
+        const agentName = task?.agentName || result.agentId
+        const modeLabel = options.mode === 'workspace-write' ? '可写' : '只读'
+        const typeLabel = result.routing?.taskType ? `，类型 ${result.routing.taskType}` : ''
+        if (result.status === 'queued' || result.queued) {
+          const reason = task?.queueReason === 'waiting-deps'
+            ? '等待前置任务完成后自动开始'
+            : task?.queueReason === 'agent-busy'
+              ? 'Agent 正在忙，空出槽位后自动开始'
+              : '稍后自动开始'
+          return { kind: 'success', text: `已加入队列，交给 ${agentName}（任务 ${result.taskId}，${modeLabel}${typeLabel}）：${reason}。可在右侧栏 Agent Hub 的「任务」页查看进度。` }
+        }
+        const wt = task?.worktree && !task.worktree.removed ? `，隔离分支 ${task.worktree.branch}` : ''
+        return { kind: 'success', text: `已派发给 ${agentName}（任务 ${result.taskId}，${modeLabel}${typeLabel}${wt}）。可在右侧栏 Agent Hub 的「任务」页查看进度，完成后可让我用 agent_hub_followup 继续追问。` }
+      } catch (error) {
+        return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
+      }
+    },
+  }))
+}
+
 async function readJson(req) {
   const chunks = []
   let size = 0
@@ -562,5 +706,6 @@ export async function apply(ctx) {
   await service.init()
   ctx.effect(() => async () => { await service.dispose() })
   registerTools(ctx, service)
+  registerCommands(ctx, service)
   registerRoutes(ctx, service)
 }

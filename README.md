@@ -2,7 +2,7 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.7.1（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.8.0（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
 
 <p align="center">
   <img src="docs/preview-overview.png" width="360" alt="总览：额度节奏、提醒与趋势" />
@@ -25,6 +25,7 @@
 - **任务路由与派发（借鉴 Orca 的任务编排模型）**：四因子确定性评分（能力匹配、额度含消耗节奏与重置时间、连续负载、按任务类型细分的成功率），未知额度按中性值处理；支持只读/可写模式、每任务超时与取消。每个 Agent 有可编辑的**调度档案**（模型备注、并发数 1–4、能力分、常驻说明自动注入任务）。
 - **像 Orca 一样编排**：任务先入队再调度——Agent 忙碌自动排队、支持 `dependsOn` 前置依赖的 **DAG 计划**（`agent_hub_plan`，最多 12 个任务，失败前置会把下游标记为 blocked）、失败/超时自动改派给备选 Agent（最多 3 次尝试，记录每次尝试）、可写任务默认在**独立 git worktree 分支**中执行并可查看改动/清理、任务结束可「继续追问」同一 Agent（注入上一轮结论摘要，沿用工作区）。
 - **42 个内置 Agent**：除上述外还检测 Aider、Goose、Amp、Kilo、Kiro、Crush、Auggie、Cline、Continue、Droid、Devin、Reasonix、Command Code、Codebuff、Freebuff、Autohand、Mistral Vibe、MiMo Code、Rovo Dev、DeepSeek Harness 等 CLI（命令名对齐 Orca 的检测清单）。
+- **在对话框直接派发**：在 DSH 输入框键入 `/dispatch <任务描述>` 直接派发任务（不经过 DSH 模型、立即返回任务号与接单 Agent）；也可以直接用自然语言让 DSH 调 `agent_hub_dispatch` 工具。
 - **DSH 对话工具**：`agent_hub_status`、`agent_hub_usage`、`agent_hub_route`、`agent_hub_dispatch`、`agent_hub_plan`、`agent_hub_followup`、`agent_hub_retry`、`agent_hub_worktree`、`agent_hub_cancel`、`agent_hub_set_quota`、`agent_hub_save_agent_profile`、`agent_hub_benefits`、`agent_hub_select_agents`。
 
 ## 入口
@@ -148,6 +149,29 @@
 
 > 借鉴说明：本插件学习了本机 CC Switch 的发现与只读计量思路（多 Agent 清单 + 配置目录扫描 + 沿用官方登录态/WBIPC 查询官方 usage 接口），但**不修改**任何第三方客户端的配置/凭据，也不做 provider 切换或代理。
 
+## 在 DSH 输入框直接派发
+
+### 方式一：斜杠命令 `/dispatch`（确定、不经过模型）
+
+在 DSH 输入框键入：
+
+```text
+/dispatch 帮我用 TypeScript 写一个登录页并补单元测试
+/dispatch --agent claude-code --write --cwd D:/repo 修复登录接口的超时问题
+/dispatch -h
+```
+
+- 选项：`-a/--agent <id或名称>` 指定 Agent（省略则按路由自动选）；`-w/--write` 可写模式（默认只读）；`--cwd <目录>`；`--type coding|office|research|writing|general`；`--priority balanced|quality|quota`；`--no-fallback`；`--no-queue`；`--no-worktree`；`--timeout <秒>`。
+- 命令行为与 `agent_hub_dispatch` 一致：默认排队、失败自动改派、可写任务默认使用隔离 git worktree；返回任务号、接单 Agent、模式与排队原因。
+- 不创建模型消息：命令与结果只记入会话的 command 事件，在输入框下方显示结果；任务列表仍在右侧栏 Agent Hub「任务」页签。
+- 输入 `/` 会出现该命令的补全菜单（命令描述：“通过 Agent Hub 把任务直接派发给本机 Agent”）。
+
+### 方式二：自然语言让 DSH 自动调用工具（由模型判断）
+
+直接说「帮我用 Claude Code 做 X」「把这个任务派给合适的 Agent」「看看现在哪个 Agent 适合做这个」等；DSH 读到插件注册的 `agent_hub_route` / `agent_hub_dispatch` / `agent_hub_plan` 等工具后会自行调用。是否触发由 DSH 模型决定，不是关键词硬触发；若想精确控制，用上面的 `/dispatch`。
+
+> 目前没有“任意消息都自动派发”的开关：那会让 DSH 本身就地把普通聊天也转给外部 Agent，且与 DSH 自己的工具调用模型重复。需要自动编排时，让 DSH 用 `agent_hub_plan` 拆 DAG，或用 `/dispatch` 一行直接派发。
+
 ## DSH 对话工具
 
 | 工具 | 作用 |
@@ -165,6 +189,8 @@
 | `agent_hub_set_quota` | 在用户给出真实数字时保存手动额度 |
 | `agent_hub_benefits` | 查看福利；`action="open"` 打开指定或全部未领取的官方入口 |
 | `agent_hub_select_agents` | 仅在用户明确要求时保存勾选集合 |
+
+另外提供宿主斜杠命令 `/dispatch`（见上节），不会作为模型消息发送。
 
 ## 安全与限制
 
