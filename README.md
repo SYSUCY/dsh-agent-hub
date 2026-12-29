@@ -2,7 +2,7 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.8.0（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.9.0（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
 
 <p align="center">
   <img src="docs/preview-overview.png" width="360" alt="总览：额度节奏、提醒与趋势" />
@@ -25,6 +25,7 @@
 - **任务路由与派发（借鉴 Orca 的任务编排模型）**：四因子确定性评分（能力匹配、额度含消耗节奏与重置时间、连续负载、按任务类型细分的成功率），未知额度按中性值处理；支持只读/可写模式、每任务超时与取消。每个 Agent 有可编辑的**调度档案**（模型备注、并发数 1–4、能力分、常驻说明自动注入任务）。
 - **像 Orca 一样编排**：任务先入队再调度——Agent 忙碌自动排队、支持 `dependsOn` 前置依赖的 **DAG 计划**（`agent_hub_plan`，最多 12 个任务，失败前置会把下游标记为 blocked）、失败/超时自动改派给备选 Agent（最多 3 次尝试，记录每次尝试）、可写任务默认在**独立 git worktree 分支**中执行并可查看改动/清理、任务结束可「继续追问」同一 Agent（注入上一轮结论摘要，沿用工作区）。
 - **42 个内置 Agent**：除上述外还检测 Aider、Goose、Amp、Kilo、Kiro、Crush、Auggie、Cline、Continue、Droid、Devin、Reasonix、Command Code、Codebuff、Freebuff、Autohand、Mistral Vibe、MiMo Code、Rovo Dev、DeepSeek Harness 等 CLI（命令名对齐 Orca 的检测清单）。
+- **会话视图里的派发状态条**：在当前对话输入框上方显示「当前对话派发」卡片——本会话派发的运行中 / 排队中 / 最近完成任务、接单 Agent、只读或可写、用时与最后活动、排队原因、失败原因或结果摘要；点「打开任务页」直达右侧栏 Agent Hub 的「任务」页签。没有本会话派发时不占位置；任务按来源会话隔离记录（旧任务没有来源会话，只在右侧栏显示）。
 - **在对话框直接派发**：在 DSH 输入框键入 `/dispatch <任务描述>` 直接派发任务（不经过 DSH 模型、立即返回任务号与接单 Agent）；也可以直接用自然语言让 DSH 调 `agent_hub_dispatch` 工具。
 - **DSH 对话工具**：`agent_hub_status`、`agent_hub_usage`、`agent_hub_route`、`agent_hub_dispatch`、`agent_hub_plan`、`agent_hub_followup`、`agent_hub_retry`、`agent_hub_worktree`、`agent_hub_cancel`、`agent_hub_set_quota`、`agent_hub_save_agent_profile`、`agent_hub_benefits`、`agent_hub_select_agents`。
 
@@ -165,6 +166,15 @@
 - 命令行为与 `agent_hub_dispatch` 一致：默认排队、失败自动改派、可写任务默认使用隔离 git worktree；返回任务号、接单 Agent、模式与排队原因。
 - 不创建模型消息：命令与结果只记入会话的 command 事件，在输入框下方显示结果；任务列表仍在右侧栏 Agent Hub「任务」页签。
 - 输入 `/` 会出现该命令的补全菜单（命令描述：“通过 Agent Hub 把任务直接派发给本机 Agent”）。
+
+### 会话里的派发状态条
+
+在当前对话的输入框上方，只要有本会话通过 `/dispatch`、`agent_hub_dispatch` 或 `agent_hub_plan` 派发的任务，就会出现 **当前对话派发** 卡片（`conversation.input.dock` slot）：
+
+- 摘要：`运行中 / 排队 / 已完成 / 失败 / 已取消` 数量。
+- 每行：状态徽标、任务标题、接单 Agent、可写标记、计划 key、运行中用时或完成时间；副行是运行中最后活动、排队原因（等待前置 / Agent 忙碌 / 待改派）、失败原因或完成摘要。
+- 最多显示 4 条（运行中、排队优先），其余提示到任务页查看；点「打开任务页」打开右侧栏并切到「任务」页签。
+- 每 1.6 秒（有活动任务时）或 5 秒（空闲时）轻量轮询 `GET /plugins/agent-hub/session-dispatch?sessionId=…`；页面隐藏时暂停。任务记录带来源会话，只显示属于当前对话的派发。
 
 ### 方式二：自然语言让 DSH 自动调用工具（由模型判断）
 

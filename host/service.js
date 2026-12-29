@@ -202,6 +202,7 @@ function summarizeTask(task) {
   return {
     id: task.id,
     title: task.title,
+    sessionId: task.sessionId ?? null,
     status: task.status,
     agentId: task.agentId,
     agentName: task.agentName,
@@ -1045,6 +1046,7 @@ export class AgentHubService {
       parentTaskId: fields.parentTaskId || null,
       planId: fields.planId || null,
       planKey: fields.planKey || null,
+      sessionId: typeof fields.sessionId === 'string' && fields.sessionId ? fields.sessionId : null,
       attempts: [],
       maxAttempts: Math.max(1, Math.min(4, Number(fields.maxAttempts) || 3)),
       autoFallback: fields.autoFallback !== false,
@@ -1374,6 +1376,7 @@ export class AgentHubService {
     const timeoutMs = Number.isFinite(Number(input.timeoutMs)) ? Math.max(0, Math.min(6 * 60 * 60 * 1000, Number(input.timeoutMs))) : 0
     const parentTaskId = typeof input.parentTaskId === 'string' && this.state.tasks.some(task => task.id === input.parentTaskId) ? input.parentTaskId : null
     const task = this._buildTaskRecord({
+      sessionId,
       title: deriveTitle(prompt, input.title),
       prompt,
       taskType: routing.taskType,
@@ -2127,6 +2130,7 @@ export class AgentHubService {
       const fallbackChain = routing.ranking.filter(row => row.eligible && row.agentId !== agent.id).slice(0, 3).map(row => row.agentId)
       const autoFallback = (item.fallback !== undefined ? item.fallback : shared.fallback) !== false
       const task = this._buildTaskRecord({
+        sessionId,
         title: deriveTitle(prompt, item.title),
         prompt,
         taskType: routing.taskType,
@@ -2162,6 +2166,60 @@ export class AgentHubService {
       }
     })
     return { planId, goal: clip(String(payload.goal ?? ''), 300), tasks, snapshot: await this.getSnapshot(sessionId) }
+  }
+
+  _summarizeDispatchTask(task) {
+    return {
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      agentId: task.agentId,
+      agentName: task.agentName,
+      mode: task.mode,
+      taskType: task.taskType,
+      createdAt: task.createdAt,
+      startedAt: task.startedAt ?? null,
+      endedAt: task.endedAt ?? null,
+      lastActivity: task.lastActivity ?? '',
+      lastActivityAt: task.lastActivityAt ?? null,
+      error: clip(task.error ?? '', 500),
+      summary: clip(task.summary ?? '', 600),
+      promptPreview: clip(task.prompt ?? '', 200),
+      queueReason: task.queueReason ?? null,
+      waitingFor: task.waitingFor ?? null,
+      attemptCount: Array.isArray(task.attempts) ? task.attempts.length : 0,
+      planId: task.planId ?? null,
+      planKey: task.planKey ?? null,
+      parentTaskId: task.parentTaskId ?? null,
+      dependsOn: Array.isArray(task.dependsOn) ? task.dependsOn : [],
+      worktree: task.worktree ? { branch: task.worktree.branch, path: task.worktree.path, removed: Boolean(task.worktree.removed) } : null,
+      filesModifiedCount: Number(task.result?.filesModifiedCount) || 0,
+    }
+  }
+
+  /** Lightweight per-conversation dispatch state for the composer dock. */
+  getSessionDispatch(sessionId) {
+    const sid = String(sessionId ?? '')
+    const all = sid ? this.state.tasks.filter(task => task.sessionId === sid) : []
+    const running = all.filter(task => task.status === 'running')
+    const queued = all.filter(task => task.status === 'queued')
+    const finished = all.filter(task => task.status !== 'running' && task.status !== 'queued')
+    const counts = {
+      total: all.length,
+      running: running.length,
+      queued: queued.length,
+      succeeded: finished.filter(task => task.status === 'succeeded').length,
+      failed: finished.filter(task => task.status === 'failed' || task.status === 'blocked').length,
+      cancelled: finished.filter(task => task.status === 'cancelled').length,
+    }
+    const ordered = [...running, ...queued, ...finished.slice(0, 8)].slice(0, 12)
+    return {
+      sessionId: sid,
+      now: now(),
+      counts,
+      activeCount: running.length + queued.length,
+      tasks: ordered.map(task => this._summarizeDispatchTask(task)),
+    }
   }
 
   compactStatus(snapshot, includeTasks = true, includeLogs = false) {

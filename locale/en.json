@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent Hub · Multi-agent workbench",
-    "description": "Discovers 42 built-in local agent types plus desktop shortcuts and lets users pick the ones they use. Read-only official quota probes with pace, reset countdowns, trend and alerts; local session-log usage stats; task dispatch with editable capability profiles, explainable routing and fallback chains, queueing, multi-task dependency DAGs, automatic fallback on failure, isolated git worktrees, changed-file reports and follow-up tasks, plus a /dispatch slash command in the DSH composer; daily perks with one-click official entries. Never auto-claims, invents balances or stores tokens."
+    "description": "Discovers 42 built-in local agent types plus desktop shortcuts and lets users pick the ones they use. Read-only official quota probes with pace, reset countdowns, trend and alerts; local session-log usage stats; task dispatch with editable capability profiles, explainable routing and fallback chains, queueing, multi-task dependency DAGs, automatic fallback on failure, isolated git worktrees, changed-file reports and follow-up tasks; a /dispatch slash command in the DSH composer and a per-conversation dispatch status dock above the input showing running/queued/recent tasks for the current chat; daily perks with one-click official entries. Never auto-claims, invents balances or stores tokens."
   }
 }

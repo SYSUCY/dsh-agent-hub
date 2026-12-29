@@ -11,6 +11,16 @@ window.__ModuleLoader__.load({
     const API = '/plugins/agent-hub'
     const TAB_ID = '@sysucy/agent-hub'
     const TAB_KIND = 'agent-hub'
+    let pendingTab = null
+    const tabListeners = new Set()
+    function requestHubTab(tab) {
+      if (tabListeners.size > 0) {
+        for (const listener of tabListeners) listener(tab)
+        pendingTab = null
+      } else {
+        pendingTab = tab
+      }
+    }
 
     const CSS = `
 .ah-root{height:100%;min-height:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.45;overflow:hidden}
@@ -144,6 +154,20 @@ window.__ModuleLoader__.load({
 .ah-quota-editor{border-top:1px dashed var(--dsw-alias-border-l1);padding-top:8px;display:flex;flex-direction:column;gap:7px}
 .ah-headbtn{width:auto;min-width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:0 8px;font:inherit;font-size:11.5px;font-weight:560}
 .ah-headbtn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.ah-dock{margin:0 auto 6px;width:100%;max-width:var(--dsh-composer-card-max-width,760px);border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:7px 10px;display:flex;flex-direction:column;gap:5px;font-size:11.5px;line-height:1.4;color:var(--dsw-alias-label-primary);box-shadow:0 1px 2px rgba(15,23,42,.05)}
+.ah-dock-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.ah-dock-title{display:inline-flex;align-items:center;gap:5px;font-weight:650;font-size:11px;letter-spacing:.02em;min-width:0}
+.ah-dock-summary{font-weight:500;color:var(--dsw-alias-label-secondary);margin-left:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ah-dock-open{flex:none;border:0;background:transparent;color:var(--dsw-alias-brand-primary);font:inherit;font-size:11px;cursor:pointer;padding:0;white-space:nowrap}
+.ah-dock-open:hover{text-decoration:underline}
+.ah-dock-list{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ah-dock-row{display:flex;align-items:flex-start;gap:7px;min-width:0}
+.ah-dock-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.ah-dock-rowtop{display:flex;align-items:baseline;gap:6px;min-width:0}
+.ah-dock-tasktitle{font-weight:560;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+.ah-dock-meta{color:var(--dsw-alias-label-secondary);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.ah-dock-sub{color:var(--dsw-alias-label-secondary);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ah-dock-foot{color:var(--dsw-alias-label-secondary);font-size:10.5px;padding-left:2px}
 .ah-manage-row{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-1);padding:9px 10px}
 .ah-manage-row.selected{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 42%,var(--dsw-alias-border-l1))}
 .ah-manage-row.missing{opacity:.62}
@@ -267,6 +291,40 @@ window.__ModuleLoader__.load({
         return () => { stopped = true; if (timer) clearTimeout(timer) }
       }, [sessionId])
       return { ...state, setData }
+    }
+
+    function useSessionDispatch(sessionId) {
+      const [data, setData] = React.useState(null)
+      React.useEffect(() => {
+        if (!sessionId) { setData(null); return undefined }
+        let stopped = false
+        let timer = null
+        const tick = async () => {
+          timer = null
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            if (!stopped) timer = setTimeout(tick, 7000)
+            return
+          }
+          let nextDelay = 5000
+          try {
+            const response = await fetch(`${API}/session-dispatch?sessionId=${encodeURIComponent(sessionId)}`, {
+              credentials: 'same-origin', headers: { accept: 'application/json' },
+            })
+            if (!response.ok) throw new Error('请求失败')
+            const value = await response.json()
+            if (stopped) return
+            setData(value)
+            nextDelay = (value?.activeCount || 0) > 0 ? 1600 : 5000
+          } catch {
+            if (stopped) return
+            nextDelay = 6000
+          }
+          if (!stopped) timer = setTimeout(tick, nextDelay)
+        }
+        tick()
+        return () => { stopped = true; if (timer) clearTimeout(timer) }
+      }, [sessionId])
+      return data
     }
 
     function clip(value, max) {
@@ -1247,12 +1305,77 @@ window.__ModuleLoader__.load({
         h('div', { className: 'ah-hint' }, t('本机状态文件：', 'Local state file: '), h('span', { className: 'ah-mono' }, data.statePath)))
     }
 
+    function dockTaskSub(task, t) {
+      if (task.status === 'running') return task.lastActivity || t('正在启动…', 'Starting…')
+      if (task.status === 'queued') {
+        const waiting = Array.isArray(task.waitingFor) ? task.waitingFor.map(item => item.title || item.id).filter(Boolean).join('、') : ''
+        if (task.queueReason === 'waiting-deps') return waiting ? t(`等待前置：${waiting}`, `Waiting for: ${waiting}`) : t('等待前置任务', 'Waiting for prerequisites')
+        if (task.queueReason === 'agent-busy') return t('Agent 忙碌，空出槽位后自动开始', 'Agent busy; starts automatically')
+        if (task.queueReason === 'fallback') return t('准备改派给下一个候选 Agent', 'Reassigning to the next candidate')
+        return t('排队中', 'Queued')
+      }
+      if (task.status === 'blocked') return task.error || t('前置任务未完成', 'Blocked by prerequisite')
+      if (task.status === 'failed') return task.error || t('执行失败', 'Failed')
+      if (task.status === 'cancelled') return task.error || t('已取消', 'Cancelled')
+      return task.summary || t('已完成，没有返回文本', 'Done with no text')
+    }
+
+    function DispatchDock({ sessionId, ctx }) {
+      const { zh, t } = useText(ctx)
+      const data = useSessionDispatch(sessionId)
+      if (!sessionId || !data || !Array.isArray(data.tasks) || data.tasks.length === 0) return null
+      const counts = data.counts || {}
+      const active = data.tasks.filter(task => task.status === 'running' || task.status === 'queued')
+      const finished = data.tasks.filter(task => task.status !== 'running' && task.status !== 'queued')
+      const rows = [...active, ...finished].slice(0, 4)
+      const more = data.tasks.length - rows.length
+      const parts = []
+      if (counts.running > 0) parts.push(t(`${counts.running} 运行中`, `${counts.running} running`))
+      if (counts.queued > 0) parts.push(t(`${counts.queued} 排队`, `${counts.queued} queued`))
+      if (counts.succeeded > 0) parts.push(t(`已完成 ${counts.succeeded}`, `${counts.succeeded} done`))
+      if (counts.failed > 0) parts.push(t(`失败 ${counts.failed}`, `${counts.failed} failed`))
+      if (counts.cancelled > 0) parts.push(t(`已取消 ${counts.cancelled}`, `${counts.cancelled} cancelled`))
+      const openTasks = () => {
+        requestHubTab('tasks')
+        try { ctx.sidebarRight.openTab(TAB_KIND) } catch { /* no foreground session yet */ }
+      }
+      return h(React.Fragment, null,
+        h('style', null, CSS),
+        h('div', { className: 'ah-dock', role: 'region', 'aria-label': t('当前对话派发情况', 'Dispatch status for this conversation'), 'data-dispatch-dock': '' },
+          h('div', { className: 'ah-dock-head' },
+            h('span', { className: 'ah-dock-title' }, h(HubGlyph, { size: 13 }), h('span', null, t('当前对话派发', 'Dispatched in this chat')), h('span', { className: 'ah-dock-summary' }, parts.join(' · '))),
+            h('button', { className: 'ah-dock-open', type: 'button', onClick: openTasks }, t('打开任务页', 'Open tasks'))),
+          h('div', { className: 'ah-dock-list' }, ...rows.map(task => {
+            const info = taskStatusInfo(task.status, t)
+            const meta = [task.agentName || task.agentId]
+            if (task.mode === 'workspace-write') meta.push(t('可写', 'write'))
+            if (task.planKey) meta.push(t(`计划 ${task.planKey}`, `plan ${task.planKey}`))
+            if (task.status === 'running' && task.startedAt) meta.push(t(`已用 ${fmtDuration(Date.now() - task.startedAt, true)}`, `${fmtDuration(Date.now() - task.startedAt, false)} elapsed`))
+            else if (task.endedAt) meta.push(fmtClock(task.endedAt, zh))
+            else meta.push(fmtAge(task.createdAt, zh))
+            return h('div', { className: 'ah-dock-row', key: task.id, 'data-task-status': task.status },
+              h('span', { className: `ah-status ${info.tone}` }, info.label),
+              h('div', { className: 'ah-dock-main' },
+                h('div', { className: 'ah-dock-rowtop' },
+                  h('span', { className: 'ah-dock-tasktitle' }, clip(task.title, 60)),
+                  h('span', { className: 'ah-dock-meta' }, meta.filter(Boolean).join(' · '))),
+                h('div', { className: 'ah-dock-sub' }, clip(dockTaskSub(task, t), 150))))
+          })),
+          more > 0 ? h('div', { className: 'ah-dock-foot' }, t(`还有 ${more} 个任务，点击「打开任务页」查看全部`, `${more} more — open the tasks page`)) : null))
+    }
+
     function AgentHubPanel(props) {
       const ctx = props.ctx
       const sessionId = props.sessionId
       const { zh, t } = useText(ctx)
       const snap = useSnapshot(sessionId)
-      const [tab, setTab] = React.useState('overview')
+      const [tab, setTabRaw] = React.useState('overview')
+      const setTab = React.useCallback(next => { pendingTab = null; setTabRaw(next) }, [])
+      React.useEffect(() => {
+        const listener = next => { pendingTab = null; setTabRaw(next) }
+        tabListeners.add(listener)
+        return () => { tabListeners.delete(listener) }
+      }, [])
       const [busy, setBusy] = React.useState('')
       const [actionError, setActionError] = React.useState(null)
       const [notice, setNotice] = React.useState(null)
@@ -1262,7 +1385,9 @@ window.__ModuleLoader__.load({
       const routeVersionRef = React.useRef(0)
 
       React.useEffect(() => {
-        setTab('overview'); setBusy(''); setActionError(null); setNotice(null); setRouting(null); setSelectedAgentId('')
+        const requested = pendingTab
+        pendingTab = null
+        setTabRaw(requested || 'overview'); setBusy(''); setActionError(null); setNotice(null); setRouting(null); setSelectedAgentId('')
         setDraft({ prompt: '', title: '', taskType: 'auto', priority: 'balanced', mode: 'read-only', cwd: '', queue: true, fallback: true, isolate: 'auto' })
       }, [sessionId])
 
@@ -1379,6 +1504,9 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register(
           { name: 'conversation.session.header.utilities', id: 'agent-hub', order: 18, label: 'Agent Hub' }, props => h(AgentHubHeaderButton, { ...props, ctx }),
         )), 'agent-hub: header entry')
+        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
+          { name: 'conversation.input.dock', id: 'agent-hub-dispatch', order: 10 }, props => h(DispatchDock, { ...props, ctx }),
+        )), 'agent-hub: conversation dock')
       },
     }
   },

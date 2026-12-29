@@ -599,6 +599,12 @@ function registerRoutes(ctx, service) {
           sendJson(res, 200, await service.getSnapshot(sessionId))
           return
         }
+        if (req.method === 'GET' && path === '/session-dispatch') {
+          const sessionId = url.searchParams.get('sessionId')
+          if (!sessionId) { sendJson(res, 400, { error: '缺少 sessionId。' }); return }
+          sendJson(res, 200, service.getSessionDispatch(sessionId))
+          return
+        }
         if (req.method === 'POST' && path === '/action') {
           const origin = req.headers.origin
           const host = req.headers.host
