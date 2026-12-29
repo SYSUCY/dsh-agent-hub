@@ -1,6 +1,6 @@
 {
   "name": "@sysucy/agent-hub",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
   "description": "DSH right-sidebar plugin: auto-discover local AI agents, pick the ones you use, read-only official quota probes with pace & burn-rate ETA, local session usage stats, daily free perks, and task routing/dispatch.",
   "exports": {
@@ -35,7 +35,7 @@
     }
   },
   "engines": {
-    "dsh": "^0.3.0-rc.3"
+    "dsh": "^0.3.0-rc.3 || ^0.4.0-rc.1"
   },
   "license": "MIT",
   "keywords": [

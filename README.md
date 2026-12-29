@@ -2,7 +2,7 @@
 
 一个带 **右侧边栏入口** 的 DSH（DeepSeek Harness）插件：自动发现本机已安装的 AI Agent，让你勾选常用的那几款，在一个工作台里看额度、状态、每日免费福利和任务进度；DSH 可以结合能力、已知额度、负载与历史成功率推荐接单者，也可以由你手动指定后以无头 CLI 派发。
 
-> 状态：v0.7.0（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
+> 状态：v0.7.1（MIT）。仓库：<https://github.com/SYSUCY/dsh-agent-hub>。欢迎提 Issue / PR。实际能力以各 Agent 客户端与官方活动页面为准。
 
 <p align="center">
   <img src="docs/preview-overview.png" width="360" alt="总览：额度节奏、提醒与趋势" />
@@ -178,6 +178,7 @@
 ## 安装与开发
 
 - 包名：`@sysucy/agent-hub`，类型：ESM，无第三方运行时依赖（仅使用 Node 内置模块）。GitHub：<https://github.com/SYSUCY/dsh-agent-hub>。
+- **DSH 兼容范围**：`engines.dsh` 为 `^0.3.0-rc.3 || ^0.4.0-rc.1`（当前已在 DSH 0.4.0-rc.1 上核对：宿主服务、右侧栏 slot 与插件清单格式均未变）。DSH 每次升级 minor 版本（如 0.5）时，预发布版本不会匹配旧范围，需要实测后把对应 `^0.x.0-rc.1` 加进 `engines.dsh`，再发一个 patch 版本。
 - 目录结构：
   - `index.js`：Host 入口（工具注册、Web 路由）
   - `host/catalog.js`：内置 Agent、能力预设、福利元数据
